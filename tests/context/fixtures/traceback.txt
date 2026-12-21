@@ -1,0 +1,29 @@
+Traceback (most recent call last):
+  File "/tmp/chain.py", line 12, in load
+    return parse(self.raw)
+           ^^^^^^^^^^^^^^^
+  File "/workspace/proj/src/calc/ops.py", line 11, in parse
+    return json.loads(text)
+           ^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/json/decoder.py", line 337, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/json/decoder.py", line 353, in raw_decode
+    obj, end = self.scan_once(s, idx)
+               ^^^^^^^^^^^^^^^^^^^^^^
+json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/tmp/chain.py", line 21, in <module>
+    main()
+  File "/tmp/chain.py", line 18, in main
+    return Config("{not json").load()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/chain.py", line 14, in load
+    raise RuntimeError(f"bad config at {hex(id(self))}") from err
+RuntimeError: bad config at 0x74dbd6bae950

@@ -1,0 +1,8 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /workspace/proj
+collected 4 items / 2 deselected / 2 selected
+
+tests/test_ops.py ..                                                     [100%]
+
+======================= 2 passed, 2 deselected in 0.01s ========================
