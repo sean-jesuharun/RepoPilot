@@ -1,0 +1,40 @@
+profiles:
+  baseline:
+    description: "Raw model + basic tools. No repo map, no reproduction gate, no hooks."
+    enable_repo_map: false
+    enable_reproduction_gate: false
+    enable_post_edit_hooks: false
+    enable_governance_locks: false
+    enable_stagnation_detector: false
+    enable_observation_masking: false
+    enable_retry_loop: false
+
+  governance:
+    description: "Adds AST repo map, observation masking, and test file locks."
+    enable_repo_map: true
+    enable_reproduction_gate: false
+    enable_post_edit_hooks: false
+    enable_governance_locks: true
+    enable_stagnation_detector: false
+    enable_observation_masking: true
+    enable_retry_loop: false
+
+  context_only:
+    description: "AST repo map and observation masking without OS or router locks."
+    enable_repo_map: true
+    enable_reproduction_gate: false
+    enable_post_edit_hooks: false
+    enable_governance_locks: false
+    enable_stagnation_detector: false
+    enable_observation_masking: true
+    enable_retry_loop: false
+
+  full:
+    description: "Full RepoPilot harness with all features enabled."
+    enable_repo_map: true
+    enable_reproduction_gate: true
+    enable_post_edit_hooks: true
+    enable_governance_locks: true
+    enable_stagnation_detector: true
+    enable_observation_masking: true
+    enable_retry_loop: true

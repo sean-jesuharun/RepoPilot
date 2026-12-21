@@ -1,0 +1,33 @@
+budget:
+  max_steps: 40
+  max_retries: 4
+  max_total_tokens: 200000
+  max_step_tokens: 16000
+
+model:
+  provider: "openrouter"
+  model_name: "qwen/qwen3-coder"
+  base_url: "https://openrouter.ai/api/v1"
+  api_key: ""  # Set via REPOPILOT_API_KEY env var
+  temperature: 0.0
+  max_completion_tokens: 8192
+
+sandbox:
+  docker_image: "repopilot-sandbox:latest"
+  network_mode: "none"
+  workspace_dir: "/workspace"  # Repo is copied in, not bind-mounted (VERIFICATION_FINDINGS F5)
+  timeout_seconds: 300
+  shell_init: ""  # e.g. SWE-bench: "source /opt/miniconda3/bin/activate && conda activate testbed"
+
+features:
+  enable_repo_map: true
+  enable_reproduction_gate: true
+  enable_post_edit_hooks: true
+  enable_governance_locks: true
+  enable_stagnation_detector: true
+  enable_observation_masking: true
+  enable_retry_loop: true
+
+# Never --fix: it rewrites code the agent did not touch (VERIFICATION_FINDINGS F7).
+lint_command: "ruff check --no-fix --output-format=concise --select E9,F63,F7,F82"
+test_command: "python -m pytest"

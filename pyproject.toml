@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "repopilot"
+version = "0.1.0"
+description = "Agent Harness for Autonomous Software Maintenance"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.5,<3",
+    "pyyaml>=6.0,<7",
+    "click>=8.1,<9",
+    "httpx>=0.27,<1",          # Async HTTP client for LLM APIs
+    "docker>=7.0,<8",          # Docker SDK for Python (synchronous; see VERIFICATION_FINDINGS F11a)
+    "tree-sitter>=0.23,<1",
+    "tree-sitter-python>=0.23,<1",
+    "rich>=13.0,<14",          # Terminal output formatting
+    "tenacity>=8.2,<9",        # Retry logic for API calls
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<9",
+    "pytest-asyncio>=0.23,<1",
+    "pytest-cov>=5.0,<6",
+    "pytest-mock>=3.12,<4",
+    "ruff>=0.8,<1",
+    "mypy>=1.8,<2",
+]
+# The official SWE-bench evaluation harness, for `repopilot benchmark --evaluate`.
+bench = [
+    "swebench>=5,<6",
+]
+
+[project.scripts]
+repopilot = "repopilot.cli:main"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+# First-party code lives here. Without this, the repo's docker/ folder makes ruff treat
+# the third-party `docker` SDK as a local package.
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+    "integration: marks tests requiring Docker (deselect with '-m not integration')",
+    "slow: marks tests that take >10s",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/repopilot"]
