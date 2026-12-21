@@ -1,0 +1,36 @@
+# Single-task SWE-bench trial (pallets__flask-4045) on Vercel AI Gateway with Kimi-K2.7-Code (F23).
+# Key: AI_GATEWAY_API_KEY in .env (never REPOPILOT_API_KEY). See VERIFICATION_FINDINGS F19.
+budget:
+  max_steps: 80
+  max_retries: 4
+  max_total_tokens: 1000000
+  max_step_tokens: 16000
+
+model:
+  provider: "vercel"
+  model_name: "moonshotai/kimi-k2.7-code"
+  base_url: "https://ai-gateway.vercel.sh/v1"
+  api_key: ""
+  temperature: 0.0
+  max_completion_tokens: 8192
+  # Free tier: 5 requests/min for this model (HTTP 429 text, F21). 13s keeps under it.
+  min_request_interval_seconds: 13
+
+sandbox:
+  docker_image: "repopilot-sandbox:latest"  # replaced per task by the SWE-bench image
+  network_mode: "none"
+  workspace_dir: "/workspace"
+  timeout_seconds: 300
+  shell_init: ""
+
+features:
+  enable_repo_map: true
+  enable_reproduction_gate: true
+  enable_post_edit_hooks: true
+  enable_governance_locks: true
+  enable_stagnation_detector: true
+  enable_observation_masking: true
+  enable_retry_loop: true
+
+lint_command: "ruff check --no-fix --output-format=concise --select E9,F63,F7,F82"
+test_command: "python -m pytest"
