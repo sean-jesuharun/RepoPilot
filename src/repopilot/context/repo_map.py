@@ -250,7 +250,12 @@ async def load_python_sources(
         ``{workspace-relative path: source}``.
     """
     tar_path = "/tmp/.repopilot_py_sources.tar"
-    code, _, err = await sandbox.exec_as_root(
+    run = (
+        sandbox.exec_as_agent
+        if getattr(sandbox, "agent_only_init", False)
+        else sandbox.exec_as_root
+    )
+    code, _, err = await run(
         container_id,
         f"git ls-files -z -- '*.py' | tar --null -T - -cf {tar_path} 2>/dev/null; "
         f"test -f {tar_path}",
@@ -260,7 +265,7 @@ async def load_python_sources(
     try:
         data = await sandbox.get_file_bytes(container_id, tar_path)
     finally:
-        await sandbox.exec_as_root(container_id, f"rm -f {tar_path}")
+        await run(container_id, f"rm -f {tar_path}")
     sources: dict[str, str] = {}
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         for member in tar:
