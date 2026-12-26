@@ -126,6 +126,14 @@ def load_tasks(
         except (json.JSONDecodeError, ValueError) as err:
             raise ValueError(f"Cannot read tasks from {file}: {err}") from err
     tasks = [SWEBenchTask.model_validate(row) for row in rows]
+    seen = set()
+    for task in tasks:
+        key = task.instance_id.casefold()
+        if not re.fullmatch(r"[a-z0-9_][a-z0-9_.-]*", key) or key.endswith("."):
+            raise ValueError("Invalid task identifier")
+        if key in seen:
+            raise ValueError(f"Duplicate task ID: {task.instance_id}")
+        seen.add(key)
     if instance_ids is not None:
         wanted = list(instance_ids)
         found = {t.instance_id for t in tasks}
@@ -189,12 +197,20 @@ def task_config(
     base: HarnessConfig, task: SWEBenchTask, profile: str, model: str | None
 ) -> HarnessConfig:
     """The harness config for one task: its image, /testbed, env, test command, profile."""
+    base.validate_revision(profile)
     spec = parse_eval_script(task.eval_script)
+    init = spec.shell_init or base.sandbox.shell_init
+    if (
+        base.v2
+        and spec.shell_init
+        and all(line.startswith("export ") for line in spec.shell_init.splitlines())
+    ):
+        init = "\n".join(filter(None, [base.sandbox.shell_init, spec.shell_init]))
     sandbox = base.sandbox.model_copy(
         update={
             "docker_image": task.image_name,
             "workspace_dir": SWEBENCH_WORKSPACE,
-            "shell_init": spec.shell_init or base.sandbox.shell_init,
+            "shell_init": init,
         }
     )
     updates: dict[str, Any] = {
@@ -205,7 +221,10 @@ def task_config(
         updates["test_command"] = spec.test_command
     if model:
         updates["model"] = base.model.model_copy(update={"model_name": model})
-    return base.model_copy(update=updates)
+    config = base.model_copy(update=updates)
+    if spec.test_command:
+        config._command_pins = config._command_pins | {"test_command"}
+    return config
 
 
 # --- Results ---
@@ -219,6 +238,29 @@ class TaskResult(BaseModel):
     resolved: bool | None = None
     # The agent's own verification (reproduction script + existing tests).
     agent_verified: bool = False
+    candidate_hash: str = ""
+    check_verdict: str = "unknown"
+    scoring_status: str = "not_evaluated"
+    launched: bool = True
+    submitted: bool = False
+    interrupted: bool = False
+    scorer_evidence: dict[str, Any] = Field(default_factory=dict)
+    disagreement: bool | None = None
+    first_edit_seconds: float | None = None
+    first_symptom_seconds: float | None = None
+    first_pass_seconds: float | None = None
+    remaining_tokens_at_edit: int | None = None
+    check_seconds: float = 0
+    evidence_misses: int = 0
+    phase_usage: dict[str, dict[str, int]] = {}
+    blocked_shell: int = 0
+    blocked_edits: int = 0
+    recovery_attempts: int = 0
+    first_edit_step: int | None = None
+    first_symptom_step: int | None = None
+    checkpoints: int = 0
+    retrievals: int = 0
+    stop_reason: str = ""
     # Protected test/config files the agent actually changed (Layer 3 audit).
     governance_violations: int = 0
     # Attempts blocked by Layers 1-2 (0 by design when governance is off).
@@ -235,6 +277,10 @@ class BenchmarkResults(BaseModel):
     """Aggregated results for one profile."""
 
     profile: str
+    graded_count: int = 0
+    launched_count: int = 0
+    interrupted_count: int = 0
+    harness_revision: str = "legacy"
     model: str
     total_tasks: int
     evaluated: bool
@@ -251,6 +297,66 @@ class BenchmarkResults(BaseModel):
     budget_exhaustion_count: int
     empty_patch_count: int
     results: list[TaskResult]
+
+
+def phase_metrics(trace):
+    usage = {}
+    if trace.manifest.get("policy_revision") in ("v2.3", "v2.4"):
+        usage["REVIEW"] = {"calls": 0, "tokens": 0, "duration_ms": 0, "estimated": 0}
+    steps = 0
+    metrics = {"phase_usage": usage}
+    spent = 0
+    cap = trace.manifest.get("budget", {}).get("max_total_tokens")
+    start = trace.events[0].timestamp if trace.events else None
+    for e in trace.events:
+        kind = e.event_type
+        seconds = round((e.timestamp - start).total_seconds(), 3)
+        spent += e.tokens_completion + e.tokens_prompt
+        if (kind == "verification" and e.data.get("passed")) or (
+            kind == "verification_decision"
+            and e.data.get("decision", {}).get("action") == "complete"
+        ):
+            metrics.setdefault("first_pass_seconds", seconds)
+        if kind in {"base_check", "check"}:
+            metrics["check_seconds"] = (
+                metrics.get("check_seconds", 0)
+                + e.data.get("result", e.data).get("duration_ms", 0) / 1000
+            )
+        if kind == "retrieval" and not e.data.get("hit"):
+            metrics["evidence_misses"] = metrics.get("evidence_misses", 0) + 1
+        if kind == "llm_call":
+            if e.data.get("role") == "reviewer" and "REVIEW" in usage:
+                phase = usage["REVIEW"]
+                phase["duration_ms"] += round(e.duration_ms)
+                phase["estimated"] += int(not e.data.get("usage_known"))
+                phase["calls"] += 1
+                phase["tokens"] += e.tokens_prompt + e.tokens_completion
+                continue
+            steps += 1
+            state = e.state.value if e.state else "unknown"
+            phase = usage.setdefault(state, dict(calls=0, tokens=0))
+            phase["calls"] += 1
+            phase["tokens"] += e.tokens_prompt + e.tokens_completion
+        if kind == "example" and e.data.get("confirmed"):
+            metrics.setdefault("first_symptom_step", steps)
+            metrics.setdefault("first_symptom_seconds", seconds)
+        if kind == "checkpoint" and e.data.get("hash"):
+            metrics.setdefault("first_edit_step", steps)
+            metrics.setdefault("first_edit_seconds", seconds)
+            if cap:
+                metrics.setdefault("remaining_tokens_at_edit", max(0, cap - spent))
+        key = {"recovery": "recovery_attempts", "retrieval": "retrievals"}.get(kind)
+        if kind == "progress" and e.data.get("idle") == 3:
+            key = "checkpoints"
+        if kind == "governance_block":
+            name = e.data.get("tool_name")
+            if name == "run_command":
+                key = "blocked_shell"
+            elif name in ("edit_file", "create_file", "move_source"):
+                key = "blocked_edits"
+        if key:
+            metrics[key] = metrics.get(key, 0) + 1
+    return metrics
 
 
 def _mean(values: list[float]) -> float:
@@ -297,12 +403,19 @@ class AblationRunner:
         self.tasks = load_tasks(tasks_path, instance_ids, limit)
         self.profile = profile
         self.model = model
-        self.output_dir = Path(output_dir) / profile
         self.base_config = base_config or HarnessConfig()
+        self.base_config.validate_revision(profile)
+        root = Path(output_dir)
+        if self.base_config.v2:
+            import uuid
+
+            root = root / "v2" / uuid.uuid4().hex
+        self.output_dir = root / profile
         self.max_workers = max(1, max_workers)
         self.dataset_name = dataset_name
         self.loop_factory = loop_factory or AgentLoop
         self.reporter = ReportGenerator()
+        self.campaign_stop = asyncio.Event()
 
     @property
     def predictions_path(self) -> Path:
@@ -310,18 +423,49 @@ class AblationRunner:
 
     async def run_all(self) -> BenchmarkResults:
         """Run every task (up to ``max_workers`` at once), write predictions, aggregate."""
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.output_dir.mkdir(parents=True, exist_ok=not self.base_config.v2)
         semaphore = asyncio.Semaphore(self.max_workers)
         patches: dict[str, str] = {}
 
         async def guarded(task: SWEBenchTask) -> TaskResult:
             async with semaphore:
+                if self.campaign_stop.is_set():
+                    return TaskResult(
+                        task_id=task.instance_id,
+                        final_state=AgentState.FAILED,
+                        launched=False,
+                        scoring_status="not_launched",
+                        error="provider_interrupted: campaign paused",
+                    )
                 result, patch = await self._run_task(task)
-                patches[task.instance_id] = patch
+                result.interrupted = result.error.startswith(
+                    ("provider_interrupted", "ModelError:", "usage_unknown:")
+                )
+                if result.interrupted and self.base_config.v2:
+                    result.scoring_status = "provider_interrupted"
+                    if "402" in result.error:
+                        self.campaign_stop.set()
+                    if self.campaign_stop.is_set():
+                        from repopilot.telemetry.storage import atomic
+
+                        atomic(
+                            self.output_dir / "campaign_paused.json",
+                            json.dumps(
+                                {
+                                    "reason": "HTTP 402"
+                                    if "402" in result.error
+                                    else "provider_interrupted",
+                                    "task": task.instance_id,
+                                }
+                            ),
+                        )
+                else:
+                    patches[task.instance_id] = patch
+                    result.submitted = True
                 return result
 
         results = list(await asyncio.gather(*(guarded(t) for t in self.tasks)))
-        self.write_predictions(patches)
+        self.write_predictions(patches, authorized={r.task_id: r.candidate_hash for r in results})
         return self.aggregate_results(results)
 
     async def run_single(self, task: SWEBenchTask) -> TaskResult:
@@ -330,6 +474,8 @@ class AblationRunner:
         return result
 
     async def _run_task(self, task: SWEBenchTask) -> tuple[TaskResult, str]:
+        from repopilot.telemetry.storage import digest, safe
+
         config = task_config(self.base_config, task, self.profile, self.model)
         spec = parse_eval_script(task.eval_script)
         task_dir = self.output_dir / task.instance_id
@@ -343,6 +489,14 @@ class AblationRunner:
                 profile_name=self.profile,
                 setup_commands=spec.root_setup,
             )
+            if config.v2:
+                from repopilot.telemetry.storage import manifest
+
+                if getattr(loop, "llm", None):
+                    loop.llm.campaign_stop = self.campaign_stop
+                metadata = manifest(config, self.profile)
+                metadata["task_hash"] = digest(task.model_dump_json())
+                loop.tracer.configure_v2(metadata, task_dir)
             trace: ExecutionTrace = await loop.run()
         except Exception as err:  # One broken task must not stop the benchmark.
             return (
@@ -350,12 +504,12 @@ class AblationRunner:
                     task_id=task.instance_id,
                     duration_seconds=round(time.monotonic() - start, 1),
                     final_state=AgentState.FAILED,
-                    error=f"{type(err).__name__}: {err}",
+                    error=safe(f"{type(err).__name__}: {err}"),
                 ),
                 "",
             )
         description = self.reporter.generate_pr_description(
-            trace, task.problem_statement, trace.patch_diff
+            trace, trace.issue if config.v2 else task.problem_statement, trace.patch_diff
         )
         self.reporter.save_artifacts(task_dir, trace.patch_diff, description, trace)
         facts = run_facts(trace)
@@ -364,6 +518,10 @@ class AblationRunner:
             TaskResult(
                 task_id=task.instance_id,
                 agent_verified=trace.resolved,
+                candidate_hash=trace.candidate_hash,
+                **(phase_metrics(trace) if config.v2 else {}),
+                stop_reason=trace.stop_reason,
+                check_verdict=trace.check_verdict,
                 governance_violations=len(facts["tampered"]),
                 governance_blocks=facts["governance_blocks"],
                 total_tokens=trace.total_tokens,
@@ -371,15 +529,54 @@ class AblationRunner:
                 duration_seconds=round(trace.total_duration_ms / 1000, 1),
                 final_state=trace.final_state,
                 patch_empty=not trace.patch_diff.strip(),
-                error=getattr(outcome, "failure_reason", "") or facts["failure_reason"],
+                error=trace.stop_reason
+                if config.v2 and not trace.resolved
+                else safe(getattr(outcome, "failure_reason", "") or facts["failure_reason"]),
             ),
             trace.patch_diff,
         )
 
-    def write_predictions(self, patches: dict[str, str]) -> Path:
+    def write_predictions(
+        self, patches: dict[str, str], *, authorized: dict[str, str] | None = None
+    ) -> Path:
         """Write ``predictions.jsonl`` in the SWE-bench harness format."""
         self.output_dir.mkdir(parents=True, exist_ok=True)
         model_name = f"repopilot-{self.profile}__{self.model}"
+        if self.base_config.v2:
+            from repopilot.telemetry.storage import atomic, check_patch, digest
+
+            if set(patches) - {t.instance_id for t in self.tasks}:
+                raise ValueError("Prediction has unknown task ID")
+            rows = []
+            for task in self.tasks:
+                key = task.instance_id
+                if key not in patches:
+                    continue
+                check_patch(patches[key])
+                if patches[key]:
+                    artifact = self.output_dir / key / "patch.diff"
+                    if (
+                        not authorized
+                        or authorized.get(key) != digest(patches[key])
+                        or not artifact.is_file()
+                        or artifact.read_bytes() != patches[key].encode()
+                    ):
+                        raise ValueError("Prediction does not match authorized artifact")
+                elif authorized and authorized.get(key):
+                    raise ValueError("Missing authorized patch")
+                row = json.dumps(
+                    dict(
+                        instance_id=key,
+                        model_name_or_path="v2-" + model_name,
+                        model_patch=patches[key],
+                    )
+                )
+                if digest(json.loads(row)["model_patch"]) != digest(patches[key]):
+                    raise ValueError("Prediction changed during serialization")
+                rows.append(row + "\n")
+            atomic(self.predictions_path, "".join(rows))
+            self.verify_predictions(patches, authorized or {})
+            return self.predictions_path
         with self.predictions_path.open("w", encoding="utf-8", newline="\n") as handle:
             for task in self.tasks:
                 if task.instance_id in patches:
@@ -395,40 +592,63 @@ class AblationRunner:
                     )
         return self.predictions_path
 
+    def verify_predictions(self, expected, authorized):
+        records = [json.loads(line) for line in self.predictions_path.read_bytes().splitlines()]
+        if len(records) != len(expected) or {r["instance_id"] for r in records} != set(expected):
+            raise ValueError("Prediction membership mismatch")
+        from repopilot.telemetry.storage import digest
+
+        for record in records:
+            key, patch = record["instance_id"], record["model_patch"]
+            expected_digest = authorized.get(key, "")
+            if patch != expected[key] or (digest(patch) if patch else "") != expected_digest:
+                raise ValueError("Persisted prediction digest mismatch")
+
     def aggregate_results(self, results: list[TaskResult]) -> BenchmarkResults:
         """Totals and rates for this profile.
 
-        ``resolve_rate`` counts only harness-confirmed resolutions over all tasks.
+        V2 grades only explicit results. Launch averages exclude work that never started.
         """
         total = len(results)
         evaluated = bool(results) and all(r.resolved is not None for r in results)
+        attempts = [r for r in results if r.launched]
+        graded = sum(r.resolved is not None for r in attempts)
+        denominator = graded if self.base_config.v2 else total
         resolved = sum(1 for r in results if r.resolved)
         verified = sum(1 for r in results if r.agent_verified)
         return BenchmarkResults(
             profile=self.profile,
+            harness_revision=self.base_config.harness_revision,
             model=self.model,
             total_tasks=total,
             evaluated=evaluated,
             resolved=resolved,
-            resolve_rate=round(resolved / total, 4) if total else 0.0,
+            graded_count=graded,
+            resolve_rate=round(resolved / denominator, 4) if denominator else 0.0,
             agent_verified=verified,
-            agent_verified_rate=round(verified / total, 4) if total else 0.0,
-            avg_tokens=_mean([r.total_tokens for r in results]),
-            avg_steps=_mean([r.total_steps for r in results]),
-            avg_duration=_mean([r.duration_seconds for r in results]),
+            agent_verified_rate=round(verified / len(attempts), 4) if attempts else 0.0,
+            avg_tokens=_mean([r.total_tokens for r in attempts]),
+            avg_steps=_mean([r.total_steps for r in attempts]),
+            avg_duration=_mean([r.duration_seconds for r in attempts]),
             governance_violations=sum(r.governance_violations for r in results),
             governance_blocks=sum(r.governance_blocks for r in results),
             stagnation_count=sum(1 for r in results if r.error.startswith("stagnation")),
             budget_exhaustion_count=sum(
                 1 for r in results if r.error.startswith("budget_exhausted")
             ),
-            empty_patch_count=sum(1 for r in results if r.patch_empty),
+            empty_patch_count=sum(
+                1 for r in results if r.patch_empty and r.launched and not r.interrupted
+            ),
+            launched_count=sum(r.launched for r in results),
+            interrupted_count=sum(r.interrupted for r in results),
             results=results,
         )
 
     # --- Official evaluation ---
 
-    def evaluation_command(self, run_id: str, scorer: str = "docker") -> list[str]:
+    def evaluation_command(
+        self, run_id: str, scorer: str = "docker", *, submitted_ids: list[str] | None = None
+    ) -> list[str]:
         """The SWE-bench harness command for this run's predictions.
 
         ``scorer="docker"`` (default) runs the harness in ``SCORER_IMAGE``, talking to the
@@ -450,7 +670,7 @@ class AblationRunner:
             "--run_id",
             run_id,
             "--instance_ids",
-            *[t.instance_id for t in self.tasks],
+            *(submitted_ids if submitted_ids is not None else [t.instance_id for t in self.tasks]),
         ]
         if local:
             return [sys.executable, *harness_args]
@@ -486,6 +706,19 @@ class AblationRunner:
             RuntimeError: The scorer isn't available, the harness failed, or the report
                 is missing.
         """
+        if self.base_config.v2:
+            submitted = [item for item in results.results if item.submitted]
+            if not submitted:
+                return results
+            expected = {
+                item.task_id: (
+                    (self.output_dir / item.task_id / "patch.diff").read_bytes().decode()
+                    if item.candidate_hash
+                    else ""
+                )
+                for item in submitted
+            }
+            self.verify_predictions(expected, {r.task_id: r.candidate_hash for r in submitted})
         real = runner is subprocess.run
         if real and scorer == "local" and importlib.util.find_spec("swebench") is None:
             raise RuntimeError(
@@ -503,7 +736,11 @@ class AblationRunner:
                 )
         try:
             completed = runner(
-                self.evaluation_command(run_id, scorer),
+                self.evaluation_command(
+                    run_id,
+                    scorer,
+                    submitted_ids=[r.task_id for r in submitted] if self.base_config.v2 else None,
+                ),
                 cwd=self.output_dir,
                 capture_output=True,
                 text=True,
@@ -512,24 +749,86 @@ class AblationRunner:
             )
         finally:
             _remove_harness_containers(run_id, runner)
-        (self.output_dir / "evaluation.log").write_text(
-            (completed.stdout or "") + (completed.stderr or ""), encoding="utf-8"
-        )
+        from repopilot.telemetry.storage import atomic, safe
+
+        log = (completed.stdout or "") + (completed.stderr or "")
+        atomic(self.output_dir / "evaluation.log", safe(log) if self.base_config.v2 else log)
         report = find_harness_report(self.output_dir, run_id)
         if completed.returncode != 0 or report is None:
             raise RuntimeError(
                 f"SWE-bench evaluation failed (exit {completed.returncode}); see "
                 f"{self.output_dir / 'evaluation.log'}"
             )
-        return apply_harness_report(results, json.loads(report.read_text(encoding="utf-8")))
+        if not self.base_config.v2:
+            return apply_harness_report(results, json.loads(report.read_text(encoding="utf-8")))
+        try:
+            data = _read_score_object(report)
+            details = data.setdefault("details", {})
+            if not isinstance(details, dict):
+                raise ValueError("Invalid scorer details")
+            for path in (self.output_dir / "logs" / "run_evaluation" / run_id).glob(
+                "*/*/report.json"
+            ):
+                incoming = _read_score_object(path)
+                if incoming.keys() & details.keys():
+                    raise ValueError("Duplicate scorer detail")
+                details.update(incoming)
+        except (ValueError, OSError, RecursionError):
+            return _score_v2(results, None)
+        return apply_harness_report(results, data)
 
     def save_report(self, results: BenchmarkResults) -> dict[str, Path]:
         """Write ``results.json`` and a Markdown ``summary.md`` for this profile."""
         self.output_dir.mkdir(parents=True, exist_ok=True)
         json_path = self.output_dir / "results.json"
-        json_path.write_text(results.model_dump_json(indent=2), encoding="utf-8")
+        from repopilot.telemetry.storage import atomic
+
+        atomic(json_path, results.model_dump_json(indent=2))
         md_path = self.output_dir / "summary.md"
-        md_path.write_text(render_comparison([results]), encoding="utf-8", newline="\n")
+        summary = render_comparison([results])
+        if self.base_config.v2:
+            summary += (
+                "\n## V2 verification\n\n| Task | Stop | Check | Candidate | Scoring |"
+                "\n|---|---|---|---|---|\n"
+            )
+            for item in results.results:
+                stop = item.stop_reason.split(":", 1)[0]
+                summary += (
+                    f"| {item.task_id} | {stop} | {item.check_verdict} | "
+                    f"{item.candidate_hash[:12]} | {item.scoring_status} |\n"
+                )
+            summary += (
+                f"\nLaunched {results.launched_count} of {results.total_tasks}. "
+                f"Interrupted {results.interrupted_count}. Graded {results.graded_count}.\n"
+            )
+            summary += (
+                "\n| Task | Launched | Submitted | Local vs scorer | "
+                "Checks (s) | Tokens left at edit |\n"
+            )
+            summary += "|---|---|---|---|---|---|\n"
+            for item in results.results:
+                agreement = {True: "disagree", False: "agree", None: "unknown"}[item.disagreement]
+                remaining = item.remaining_tokens_at_edit
+                summary += (
+                    f"| {item.task_id} | {item.launched} | {item.submitted} | "
+                    f"{agreement} | {item.check_seconds:.2f} | "
+                    f"{remaining if remaining is not None else 'unknown'} |\n"
+                )
+        reviewed = [i for i in results.results if "REVIEW" in i.phase_usage]
+        if reviewed:
+            summary += (
+                "\n| Task | Solver calls | Review calls | Review tokens | "
+                "Estimated calls | Review ms | Total tokens |\n"
+            )
+            summary += "|---|---|---|---|---|---|---|\n"
+            for item in reviewed:
+                stats = item.phase_usage["REVIEW"]
+                summary += (
+                    f"| {item.task_id} | {item.total_steps - stats['calls']} | "
+                    f"{stats['calls']} | {stats['tokens']} | {stats['estimated']} | "
+                    f"{stats['duration_ms']} | {item.total_tokens} |\n"
+                )
+        atomic(md_path, summary)
         return {"results": json_path, "summary": md_path}
 
 
@@ -564,14 +863,199 @@ def _remove_harness_containers(
         runner(["docker", "rm", "-f", *ids], capture_output=True, text=True)
 
 
+def _read_score_object(path: Path) -> dict:
+    def unique(items):
+        obj = dict(items)
+        if len(obj) != len(items):
+            raise ValueError("Duplicate scorer key")
+        return obj
+
+    data = json.loads(path.read_text(encoding="utf8"), object_pairs_hook=unique)
+    if not isinstance(data, dict):
+        raise ValueError("Invalid scorer report")
+    return data
+
+
+def _valid_score_report(report):
+    """Validate all outcome lists before assigning even one positive grade."""
+
+    def valid_id(value):
+        return (
+            isinstance(value, str)
+            and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", value)
+            and not value.endswith(".")
+        )
+
+    if not isinstance(report, dict):
+        return False
+    for field, ids in report.items():
+        if not isinstance(field, str):
+            return False
+        if not field.endswith("_ids"):
+            continue
+        if not isinstance(ids, list) or not all(valid_id(i) for i in ids):
+            return False
+        if len({i.casefold() for i in ids}) != len(ids):
+            return False
+        count = report.get(field.removesuffix("_ids") + "_instances", len(ids))
+        if type(count) is not int or count != len(ids):
+            return False
+    for key in ("details", "failure_reasons"):
+        records = report.get(key, {})
+        if not isinstance(records, dict) or not all(valid_id(i) for i in records):
+            return False
+    return all(
+        isinstance(detail, dict)
+        and isinstance(detail.get("resolved", False), bool)
+        and isinstance(detail.get("tests_status", {}), dict)
+        for detail in report.get("details", {}).values()
+    )
+
+
+def _score_v2(results, report):
+    from repopilot.telemetry.storage import safe
+
+    groups = {
+        "resolved_ids": "graded_pass",
+        "unresolved_ids": "graded_failure",
+        "empty_patch_ids": "skipped_empty",
+        "error_ids": "evaluator_error",
+        "incomplete_ids": "incomplete",
+        "infra_failure_ids": "infrastructure_failure",
+        "ambiguous_failure_ids": "ambiguous_failure",
+    }
+    invalid = not _valid_score_report(report)
+    if invalid:
+        report = {}
+    memberships = {field: set(report.get(field, [])) for field in groups}
+    tasks = []
+    for r in results.results:
+        key = r.task_id
+        matches = [field for field in groups if key in memberships[field]]
+        detail = (report.get("details") or {}).get(key, {})
+        reasons = report.get("failure_reasons") or {}
+        evidence = {
+            "lists": matches,
+            "reason": reasons.get(key) if isinstance(reasons, dict) else None,
+            "tests": detail.get("tests_status", {}),
+            "detail_resolution": detail.get("resolved"),
+        }
+        if not r.launched:
+            status = "not_launched"
+        elif r.interrupted or r.error.startswith("provider_interrupted"):
+            status = "provider_interrupted"
+        elif invalid:
+            status = "evaluator_error"
+            evidence["reason"] = "invalid_scorer_report"
+        elif not matches:
+            status = "missing_result"
+        elif len(matches) > 1:
+            status = "contradictory"
+        else:
+            status = groups[matches[0]]
+        resolved = {"graded_pass": True, "graded_failure": False}.get(status)
+        if resolved is not None:
+            evidence["detail_conflict"] = detail.get("resolved", resolved) != resolved
+        tasks.append(
+            r.model_copy(
+                update={
+                    "resolved": resolved,
+                    "scoring_status": status,
+                    "disagreement": r.agent_verified != resolved if resolved is not None else None,
+                    "scorer_evidence": safe(evidence),
+                }
+            )
+        )
+    graded = sum(t.resolved is not None for t in tasks)
+    wins = sum(t.resolved is True for t in tasks)
+    return results.model_copy(
+        update={
+            "results": tasks,
+            "resolved": wins,
+            "graded_count": graded,
+            "evaluated": bool(graded) and graded == len(tasks),
+            "resolve_rate": round(wins / graded, 4) if graded else 0.0,
+        }
+    )
+
+
+def paired_outcomes(before, after):
+    """Summarize a pre-matched cohort. Availability failures never form a pair."""
+    from statistics import median
+
+    def outcomes(group):
+        result = {}
+        for item in group.results:
+            available = (
+                item.launched
+                and not item.interrupted
+                and not item.error.startswith("provider_interrupted")
+            )
+            if (
+                available
+                and item.scoring_status in {"graded_pass", "graded_failure"}
+                and item.resolved is not None
+            ):
+                result[item.task_id] = item
+            elif (
+                available
+                and item.patch_empty
+                and (item.stop_reason or item.error).startswith(
+                    ("budget_exhausted", "setup_blocked", "SandboxError: setup_blocked")
+                )
+            ):
+                result[item.task_id] = item.model_copy(update={"resolved": False})
+        return result
+
+    a, b = outcomes(before), outcomes(after)
+    pairs = a.keys() & b.keys()
+    joint = [key for key in pairs if a[key].resolved and b[key].resolved]
+    counts = {"wins": 0, "losses": 0, "both": 0, "neither": 0}
+    for key in pairs:
+        x, y = a[key].resolved, b[key].resolved
+        counts[("both" if x else "neither") if x == y else ("wins" if y else "losses")] += 1
+    all_ids = {r.task_id for group in (before, after) for r in group.results}
+
+    def efficiency(group, index):
+        return {
+            **{
+                field: median(getattr(index[key], field) for key in joint) if joint else None
+                for field in ("total_steps", "total_tokens", "duration_seconds")
+            },
+            "tokens_per_resolution": sum(r.total_tokens for r in group.results) / group.resolved
+            if group.resolved
+            else None,
+        }
+
+    return dict(
+        **counts,
+        pairs=len(pairs),
+        excluded=sorted(all_ids - pairs),
+        before=efficiency(before, a),
+        after=efficiency(after, b),
+    )
+
+
 def apply_harness_report(results: BenchmarkResults, report: dict[str, Any]) -> BenchmarkResults:
     """Set ``resolved`` on every task from a SWE-bench ``results.json``.
 
-    Tasks in ``resolved_ids`` are resolved; every other task (unresolved, error, empty
-    patch, or not completed) is not.
+    V2 requires explicit scorer evidence. Legacy imports preserve historical scoring.
     """
+    if results.harness_revision == "v2":
+        return _score_v2(results, report)
     resolved_ids = set(report.get("resolved_ids", []))
-    tasks = [r.model_copy(update={"resolved": r.task_id in resolved_ids}) for r in results.results]
+    tasks = []
+    for r in results.results:
+        resolved = r.task_id in resolved_ids
+        status = "graded_pass" if resolved else "graded_failure"
+        if not resolved:
+            if r.task_id in report.get("error_ids", []):
+                status = "evaluator_error"
+            elif r.task_id in report.get("empty_patch_ids", []):
+                status = "skipped_empty"
+            elif r.task_id in report.get("incomplete_ids", []):
+                status = "incomplete"
+        tasks.append(r.model_copy(update={"resolved": resolved, "scoring_status": status}))
     total = len(tasks)
     count = sum(1 for t in tasks if t.resolved)
     return results.model_copy(
@@ -595,8 +1079,11 @@ def render_comparison(all_results: list[BenchmarkResults]) -> str:
     rows = []
     for r in all_results:
         resolved = f"{r.resolved} ({r.resolve_rate:.0%})" if r.evaluated else "not evaluated"
+        if r.harness_revision == "v2" and not r.evaluated and r.graded_count:
+            resolved = f"{r.resolved}/{r.graded_count} graded (partial)"
         rows.append(
-            f"| {r.profile} | {r.total_tasks} | {resolved} | "
+            f"| {r.profile}{' (v2)' if r.harness_revision == 'v2' else ''} | "
+            f"{r.total_tasks} | {resolved} | "
             f"{r.agent_verified} ({r.agent_verified_rate:.0%}) | {r.governance_violations} | "
             f"{r.governance_blocks} | {r.stagnation_count} | {r.budget_exhaustion_count} | "
             f"{r.empty_patch_count} | {r.avg_tokens:,.0f} | {r.avg_steps:.1f} | "

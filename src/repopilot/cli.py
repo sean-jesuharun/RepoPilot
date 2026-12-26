@@ -31,6 +31,7 @@ from rich.table import Table
 from repopilot import __version__
 from repopilot.benchmark import AblationRunner, render_comparison
 from repopilot.llm.client import API_KEY_ENV_VAR, api_key_env_var
+from repopilot.llm.codex import ENDPOINT, PROVIDER
 from repopilot.models import AgentState, ExecutionTrace, HarnessConfig, TraceEvent
 from repopilot.orchestrator.agent_loop import AgentLoop
 from repopilot.profiles import PROFILE_NAMES, get_profile
@@ -52,14 +53,15 @@ PROVIDER_BASE_URLS = {
     "together": "https://api.together.ai/v1",
     "ollama": "http://localhost:11434/v1",
     "vercel": "https://ai-gateway.vercel.sh/v1",
+    PROVIDER: ENDPOINT,
 }
-PROVIDERS_WITHOUT_KEY = frozenset({"ollama"})
+PROVIDERS_WITHOUT_KEY = frozenset({"ollama", PROVIDER})
 DEFAULT_OUTPUT_ROOT = Path("repopilot_runs")
 
 
 def _console() -> Console:
     """A console that doesn't squeeze tables when output isn't a terminal."""
-    return Console(width=None if sys.stdout.isatty() else 140, highlight=False)
+    return Console(width=None if sys.stdout.isatty() else 140, highlight=False, markup=False)
 
 
 # --- Helpers (unit-tested) ---
@@ -86,6 +88,8 @@ def load_dotenv_key(path: Path = Path(".env"), var: str = API_KEY_ENV_VAR) -> bo
 
 def has_api_key(config: HarnessConfig) -> bool:
     """Whether the provider's key is set (loading it from ``.env`` if needed)."""
+    if config.model.provider == PROVIDER:
+        return False
     var = api_key_env_var(config.model.provider)
     return load_dotenv_key(var=var) or bool(config.model.api_key)
 
@@ -93,7 +97,7 @@ def has_api_key(config: HarnessConfig) -> bool:
 def require_api_key(config: HarnessConfig) -> None:
     """Fail cleanly when the provider needs a key and none is set."""
     provider = config.model.provider
-    if has_api_key(config) or provider in PROVIDERS_WITHOUT_KEY:
+    if provider in PROVIDERS_WITHOUT_KEY or has_api_key(config):
         return
     raise click.ClickException(
         f"No API key for provider '{provider}'. Set {api_key_env_var(provider)} or add it to "
@@ -132,6 +136,10 @@ def build_config(
         config = HarnessConfig.from_yaml(config_path) if config_path else HarnessConfig()
     except (ValidationError, OSError) as err:
         raise click.BadParameter(str(err), param_hint="--config") from err
+    try:
+        config.validate_revision(profile or "custom")
+    except ValueError as err:
+        raise click.ClickException(str(err)) from err
     profile_name = "custom" if config_path else "full"
     updates: dict[str, Any] = {}
     if profile:
@@ -147,10 +155,22 @@ def build_config(
     if provider:
         model_updates["provider"] = provider
         model_updates["base_url"] = PROVIDER_BASE_URLS[provider]
+    if (provider or config.model.provider).lower() == PROVIDER:
+        if config.model.api_key:
+            raise click.ClickException("Remove model.api_key for ChatGPT subscription inference.")
+        model_updates.update(provider=PROVIDER, base_url=ENDPOINT)
+        if not model and "model_name" not in config.model.model_fields_set:
+            model_updates["model_name"] = "gpt-6.3-astra"
+        if not model_updates.get("model_name", config.model.model_name).startswith("gpt-"):
+            raise click.ClickException("Select a GPT model for codex_cli with --model.")
     if model_updates:
         updates["model"] = config.model.model_copy(update=model_updates)
     if updates:
         config = config.model_copy(update=updates)
+    try:
+        config.validate_revision(profile_name)
+    except ValueError as err:
+        raise click.ClickException(str(err)) from err
     return config, profile_name
 
 
@@ -159,6 +179,10 @@ def load_trace(path: Path) -> ExecutionTrace:
     if not path.is_file():
         raise click.ClickException(f"Trace file not found: {path}")
     try:
+        if path.name == "partial.jsonl":
+            from repopilot.telemetry.storage import load_partial
+
+            return load_partial(path)
         return ExecutionTrace.model_validate_json(path.read_text(encoding="utf-8"))
     except (ValidationError, ValueError) as err:
         first = str(err).splitlines()[0]
@@ -235,6 +259,11 @@ def solve(
         profile_name=profile_name,
         keep_container=keep_container,
     )
+    if config.v2 and not dry_run:
+        from repopilot.telemetry.storage import manifest
+
+        output_dir = (output_dir or DEFAULT_OUTPUT_ROOT) / "v2" / loop.run_id
+        loop.tracer.configure_v2(manifest(config, profile_name), output_dir)
     if verbose:
         loop.tracer.add_listener(lambda e: _print_live(console, e))
 
@@ -246,7 +275,9 @@ def solve(
     out_dir = output_dir or DEFAULT_OUTPUT_ROOT / trace.run_id
     out_dir.mkdir(parents=True, exist_ok=True)
     reporter = ReportGenerator()
-    pr_description = reporter.generate_pr_description(trace, issue_text, trace.patch_diff)
+    pr_description = reporter.generate_pr_description(
+        trace, trace.issue if config.v2 else issue_text, trace.patch_diff
+    )
     artifacts = reporter.save_artifacts(out_dir, trace.patch_diff, pr_description, trace)
     _print_summary(console, loop, trace, artifacts)
     if not (trace.final_state is AgentState.COMPLETE and trace.resolved):
@@ -258,28 +289,50 @@ async def _dry_run(loop: AgentLoop, console: Console, has_key: bool) -> None:
     try:
         await loop._run_init_stage()
         events = loop.tracer.finalize(loop.fsm.current_state).events
-        console.print("[bold]Dry run: setup only, no LLM calls, no files written[/bold]")
+        console.print("Dry run: setup only, no LLM calls, no files written", style="bold")
         table = _key_value_table()
         table.add_row("Base commit", loop.outcome.base_sha)
         table.add_row("Test command", loop.outcome.test_command)
         table.add_row("Lint command", loop.outcome.lint_command)
         for event in events:
+            if event.event_type == "runtime_probe":
+                table.add_row("Runtime probe", str(event.data))
+            if event.event_type == "base_check":
+                table.add_row("Baseline classification", event.data["status"])
             if event.event_type == "governance_locks":
                 table.add_row("Protected paths", str(event.data["protected_paths"]))
             if event.event_type == "repo_map":
                 table.add_row(
                     "Repo map", f"{event.data['files']} files, {event.data['chars']} chars"
                 )
+        if getattr(loop, "plan", None):
+            table.add_row("Python", loop.plan.python)
+            table.add_row("Runtime source", loop.plan.source)
         if loop.baseline is not None:
-            failing = ", ".join(sorted(loop.baseline.failing)) or "none"
+            failures = sorted(loop.baseline.failing)
+            failing = ", ".join(failures[:5]) or "none"
+            if len(failures) > 5:
+                failing += f" and {len(failures) - 5} more"
             table.add_row(
                 "Baseline tests",
                 f"exit {loop.baseline.exit_code}, already failing: {failing}"
                 + (" (timed out)" if loop.baseline.timed_out else ""),
             )
         table.add_row("Model", f"{loop.config.model.provider}: {loop.config.model.model_name}")
-        table.add_row("API key", "found" if has_key else "MISSING")
+        if loop.config.model.provider == PROVIDER:
+            table.add_row("Authentication", "Codex ChatGPT login (not contacted in dry run)")
+        else:
+            table.add_row("API key", "found" if has_key else "MISSING")
         console.print(table)
+    except Exception as exc:
+        if not getattr(loop.config, "v2", False):
+            raise
+        from repopilot.telemetry.storage import safe
+
+        for event in loop.tracer.finalize(loop.fsm.current_state).events:
+            if event.event_type == "runtime_probe":
+                console.print("Runtime probe", event.data, markup=False)
+        raise click.ClickException(safe(str(exc))) from exc
     finally:
         await loop._cleanup()
 
@@ -333,6 +386,7 @@ def _print_summary(
 )
 @click.option("--profile", required=True, type=click.Choice(PROFILE_NAMES))
 @click.option("--model", help="Model name (default: the config's).")
+@click.option("--provider", type=click.Choice(sorted(PROVIDER_BASE_URLS)), help="LLM provider.")
 @click.option(
     "--output-dir",
     type=click.Path(file_okay=False, path_type=Path),
@@ -364,11 +418,13 @@ def _print_summary(
     help="Run the harness in its Docker image (docker/Dockerfile.scorer) or with this Python.",
 )
 @click.option("--run-id", help="Evaluation run ID (default: repopilot-<profile>-<time>).")
+@click.option("--dry-run", is_flag=True, help="Preflight task images without inference or grading.")
 @click.option("--dataset-name", default="SWE-bench/SWE-bench_Lite", show_default=True)
 def benchmark(
     tasks: Path,
     profile: str,
     model: str | None,
+    provider: str | None,
     output_dir: Path,
     max_workers: int,
     instance_ids: str | None,
@@ -378,11 +434,13 @@ def benchmark(
     scorer: str,
     run_id: str | None,
     dataset_name: str,
+    dry_run: bool = False,
 ) -> None:
     """Run one ablation profile over SWE-bench tasks and report the results."""
     console = _console()
-    config, _ = build_config(config_path)
-    require_api_key(config)
+    config, _ = build_config(config_path, model, provider, profile)
+    if not dry_run:
+        require_api_key(config)
     ids = [i.strip() for i in instance_ids.split(",") if i.strip()] if instance_ids else None
     try:
         runner = AblationRunner(
@@ -399,18 +457,48 @@ def benchmark(
     except ValueError as err:
         raise click.ClickException(str(err)) from err
     console.print(f"Running {len(runner.tasks)} task(s) with profile '{profile}'...")
+    if dry_run:
+        from repopilot.benchmark import parse_eval_script, task_config
+
+        for task in runner.tasks:
+            cfg = task_config(config, task, profile, model)
+            loop = AgentLoop(
+                cfg,
+                None,
+                task.problem_statement,
+                task.base_commit,
+                profile_name=profile,
+                setup_commands=parse_eval_script(task.eval_script).root_setup,
+            )
+            console.print(task.instance_id)
+            asyncio.run(_dry_run(loop, console, False))
+        return
     results = asyncio.run(runner.run_all())
+    if config.model.provider == PROVIDER and results.interrupted_count:
+        paths = runner.save_report(results)
+        failure = next(item.error for item in results.results if item.interrupted)
+        raise click.ClickException(f"Codex interrupted. {failure}. Results: {paths['results']}")
     if evaluate:
         rid = run_id or f"repopilot-{profile}-{time.strftime('%Y%m%d-%H%M%S')}"
         try:
             results = runner.evaluate(results, rid, scorer=scorer)
-        except RuntimeError as err:
+        except (RuntimeError, ValueError, OSError) as err:
+            if config.v2:
+                for task_result in results.results:
+                    if task_result.submitted:
+                        task_result.scoring_status = (
+                            "integrity_failure"
+                            if isinstance(err, ValueError)
+                            else "evaluator_error"
+                        )
             runner.save_report(results)
             raise click.ClickException(str(err)) from err
     paths = runner.save_report(results)
     console.print(render_comparison([results]))
     console.print(f"Results: {paths['results']}\nSummary: {paths['summary']}")
-    if not evaluate:
+    if not evaluate and config.v2:
+        console.print(f"Ungraded predictions saved to {runner.predictions_path}.")
+    elif not evaluate:
         console.print(
             "Not scored by SWE-bench yet: rerun with --evaluate to run the official harness."
         )
@@ -472,6 +560,11 @@ def inspect_trace(
         f"{trace.final_state.value} | resolved: {'yes' if trace.resolved else 'no'} | "
         f"tokens: {trace.total_tokens:,}"
     )
+    if trace.manifest.get("incomplete"):
+        console.print(
+            "Incomplete attempt. Last checkpoint digest",
+            trace.manifest.get("checkpoint_sha256") or "unknown",
+        )
     if trace.initial_llm_request_sha256:
         console.print(
             "Initial LLM request SHA-256: "

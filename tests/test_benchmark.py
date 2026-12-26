@@ -109,8 +109,8 @@ def test_load_tasks_formats_and_filters(tmp_path: Path) -> None:
     (tmp_path / "hf.json").write_text(json.dumps({"rows": [{"row_idx": 0, "row": rows[1]}]}))
     assert [t.instance_id for t in load_tasks(tmp_path / "array.json")] == IDS
     assert [t.instance_id for t in load_tasks(tmp_path / "hf.json")] == [IDS[1]]
-    folder = load_tasks(tmp_path)  # array.json + hf.json
-    assert len(folder) == 4
+    with pytest.raises(ValueError, match="Duplicate task ID"):
+        load_tasks(tmp_path)  # array.json + hf.json overlap
     assert [t.instance_id for t in load_tasks(SAMPLE, instance_ids=[IDS[2], IDS[0]])] == [
         IDS[0],
         IDS[2],

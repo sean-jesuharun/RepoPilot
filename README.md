@@ -1,8 +1,8 @@
 # RepoPilot
 
-Agent harness for autonomous software maintenance: an open-weight LLM plus a deterministic
-harness (FSM workflow, sandbox, governance, telemetry) that resolves GitHub issues in Python
-repositories.
+RepoPilot combines an LLM with a state machine, sandbox, governance checks and telemetry
+to work on GitHub issues in Python repositories. It supports HTTP model providers and
+opt-in ChatGPT subscription inference through the [Codex CLI adapter](CODEX_CLI.md).
 
 ## Development setup
 
@@ -14,8 +14,23 @@ ruff check src/ tests/
 pytest tests/ -m "not integration"
 ```
 
+## Run with Codex
+
+Use a trusted installation of Codex signed in with ChatGPT. This sends the issue, selected
+repository content, tool definitions and model-visible tool results to OpenAI. Use only
+repositories approved for that destination. The target checkout stays offline in Docker.
+
+```bash
+codex login status
+python -m repopilot benchmark --tasks benchmarks/tasks/django_11099.jsonl --config configs/codex.yaml --profile full --limit 1 --dry-run
+```
+
+Remove `--dry-run` for live inference. See [setup, budgets and trace verification](CODEX_CLI.md)
+before starting a campaign.
+
 ## Design documents
 
+- [Full profile v2.2 verification and audit fixes](FULL_PROFILE_V2_2_VALIDATION.md)
 - `IMPLEMENTATION_PLAN.md`: module-by-module build plan.
 - `VERIFICATION_FINDINGS.md`: verified corrections to the plan (these take precedence).
 - `repopilot_project_specification.md`: original specification.
