@@ -180,6 +180,7 @@ class SandboxManager:
                 created on first use.
         """
         self.config = config
+        self.agent_only_init = False
         self._client = client
         self._containers: dict[str, Any] = {}
         self._base_shas: dict[str, str] = {}
@@ -253,7 +254,15 @@ class SandboxManager:
         self, archive: io.BufferedRandom | None, is_git: bool, base_sha: str | None
     ) -> str:
         """Body of :meth:`create` once the repo archive (if any) is built."""
-        container = await self._run(self._start_container)
+        # Cancellation cannot stop a Docker call already running in the worker thread.
+        start = asyncio.create_task(self._run(self._start_container))
+        try:
+            container = await asyncio.shield(start)
+        except asyncio.CancelledError:
+            container = await start
+            self._containers[container.id] = container
+            await self.destroy(container.id)
+            raise
         container_id: str = container.id
         self._containers[container_id] = container
         try:
@@ -264,8 +273,25 @@ class SandboxManager:
                 ok = await self._run(container.put_archive, self.config.workspace_dir, archive)
                 if not ok:
                     raise SandboxError("Copying the repository into the container failed")
-            base = await self._prepare_git(container_id, is_git, base_sha)
+            if self.agent_only_init:
+                await self._root_ok(
+                    container_id,
+                    "chown -hR agent_user:agent_user .",
+                    "prepare unprivileged checkout",
+                )
+                self.provisioning = True
+            try:
+                base = await self._prepare_git(container_id, is_git, base_sha)
+            finally:
+                self.provisioning = False
             self._base_shas[container_id] = base
+            if self.agent_only_init:
+                await self._root_ok(
+                    container_id,
+                    "chown -hR root:root .git && chmod -R a-w .git",
+                    "seal Git metadata",
+                )
+                return container_id
             owner = f"{AGENT_USER}:{AGENT_USER}"
             await self._root_ok(
                 container_id,
@@ -282,8 +308,13 @@ class SandboxManager:
         """Create and start the container (blocking)."""
         image = self.config.docker_image
         try:
-            self.client.images.get(image)
+            local_image = self.client.images.get(image)
+            if self.agent_only_init:
+                self._image_id = local_image.id
+                image = self._image_id
         except docker.errors.ImageNotFound:
+            if self.agent_only_init:
+                raise SandboxError("setup_blocked: offline image unavailable") from None
             try:
                 self.client.images.pull(image)
             except docker.errors.DockerException as err:
@@ -320,29 +351,41 @@ class SandboxManager:
         """Make the workspace a clean checkout of the base commit; return its SHA."""
         ws = shlex.quote(self.config.workspace_dir)
         safe = "git config --global --add safe.directory '*'"
-        await self._root_ok(container_id, safe, "configure git for root")
+        provision = self._agent_ok if self.agent_only_init else self._root_ok
+        if not self.agent_only_init:
+            await self._root_ok(container_id, safe, "configure git for root")
         await self._agent_ok(container_id, safe, "configure git for agent_user")
         if not is_git:
-            await self._root_ok(
+            stamp = (
+                "GIT_AUTHOR_DATE='2000-01-01T00:00:00Z' GIT_COMMITTER_DATE='2000-01-01T00:00:00Z' "
+                if self.agent_only_init
+                else ""
+            )
+            await provision(
                 container_id,
                 f"cd {ws} && git init -q && git add -A"
-                " && git -c user.name=repopilot -c user.email=repopilot@localhost"
+                f" && {stamp}git -c user.name=repopilot -c user.email=repopilot@localhost"
                 " commit -q --allow-empty -m 'repopilot: base snapshot'",
                 "snapshot non-git workspace",
             )
         # Linux semantics inside the container, whatever the host clone recorded.
-        await self._root_ok(
+        await provision(
             container_id,
             f"cd {ws} && git config core.filemode true && git config core.ignorecase false"
             " && git config core.symlinks true"
             " && { git config --unset core.autocrlf || true; }",
             "normalize git config",
         )
+        if self.agent_only_init and base_sha and base_sha.startswith("-"):
+            raise SandboxError("Invalid base revision")
         target = shlex.quote(base_sha) if base_sha else "HEAD"
-        await self._root_ok(
-            container_id, f"cd {ws} && git checkout -f -q {target}", f"check out {target}"
+        git = "git -c core.hooksPath=/dev/null" if self.agent_only_init else "git"
+        await provision(
+            container_id,
+            f"cd {ws} && {git} checkout -f -q {target}",
+            f"check out {target}",
         )
-        _, out, _ = await self._root_ok(
+        _, out, _ = await provision(
             container_id, f"cd {ws} && git rev-parse HEAD", "resolve base commit"
         )
         return out.strip()
@@ -434,7 +477,13 @@ class SandboxManager:
         """Shared implementation of the exec_as_* methods."""
         container = self._container(container_id)
         limit = timeout or self.config.timeout_seconds
-        argv = wrap_command(command, limit, self.config.shell_init)
+        init = self.config.shell_init
+        if self.agent_only_init:
+            if user == "root" or getattr(self, "provisioning", False):
+                init = ""
+            elif init:
+                init = "set -e\n" + init + "\nset +e"
+        argv = wrap_command(command, limit, init)
         cwd = self.resolve_path(workdir) if workdir else self.config.workspace_dir
         start = time.monotonic()
         try:
@@ -502,6 +551,84 @@ class SandboxManager:
         except UnicodeDecodeError as err:
             raise SandboxError(f"File is not UTF-8 text: {file_path}") from err
 
+    def image_id(self, cid):
+        return self._image_id
+
+    async def seal(self, cid: str) -> None:
+        """Only the harness can replace regular files after this operation."""
+        await self._root_ok(
+            cid,
+            "set -e\nchown -hR root:root .\n"
+            "find . -type d -exec chmod a+rx,a-w {} +\n"
+            "find . -type f -exec chmod a+r,a-w {} +",
+            "seal checkout",
+        )
+        self.sealed = True
+
+    async def move_source(
+        self, cid: str, path: str, sha256: str, destination: str | None = None
+    ) -> list[str]:
+        """Only inside a sealed disposable checkout. Never overwrite an existing path."""
+        from repopilot.sandbox.governance import matches_protected_pattern
+        from repopilot.telemetry.storage import digest
+
+        paths = [path] if destination is None else [path, destination]
+        if not getattr(self, "sealed", False):
+            raise SandboxPermissionError("Checkout not sealed")
+        for value in paths:
+            if (
+                not value
+                or value.startswith("/")
+                or posixpath.normpath(value) != value
+                or any(part.startswith(".") for part in value.split("/"))
+                or matches_protected_pattern(value)
+                or "\\" in value
+                or "\x00" in value
+            ):
+                raise SandboxPermissionError("Unsafe source path")
+            arg = shlex.quote(self.resolve_path(value))
+            code, _, _ = await self.exec_as_root(cid, f'test "$(realpath -m -- {arg})" = {arg}')
+            if code:
+                raise SandboxPermissionError("Refusing symlink")
+        if digest(await self.get_file_content(cid, path)) != sha256:
+            raise SandboxPermissionError("Re-read source before changing it")
+        source = shlex.quote(self.resolve_path(path))
+        op = f"unlink -- {source}"
+        if destination is not None:
+            target = shlex.quote(self.resolve_path(destination))
+            op = f"test ! -e {target} && mv -T -- {source} {target}"
+        await self._root_ok(cid, f"test -f {source} && {op}", "update sealed source")
+        return paths
+
+    async def _replace_source(self, cid: str, path: str, content: str) -> None:
+        from repopilot.sandbox.governance import matches_protected_pattern
+
+        if (
+            not path
+            or path.startswith("/")
+            or posixpath.normpath(path) != path
+            or any(p.startswith(".") for p in path.split("/"))
+            or matches_protected_pattern(path)
+            or len(content.encode()) > 2_000_000
+        ):
+            raise SandboxPermissionError("Unsafe source path or size")
+        target = self.resolve_path(path)
+        quoted = shlex.quote(target)
+        # No writable parent in the sealed tree. Reject links, including dangling ones.
+        code, out, _ = await self.exec_as_root(
+            cid,
+            f'test "$(realpath -m -- {quoted})" = {quoted} && '
+            f'if test -e {quoted}; then test -f {quoted} && test "$(stat -c %h -- {quoted})" = 1 '
+            f"&& stat -c %a -- {quoted}; else echo 444; fi",
+        )
+        if code:
+            raise SandboxPermissionError("Invalid target, symlink or hard link")
+        data = single_file_tar(path, content.encode(), mode=int(out.strip(), 8) & 0o555)
+        if not await self._run(self._container(cid).put_archive, self.config.workspace_dir, data):
+            raise SandboxError("Writing approved source failed")
+        if await self.get_file_bytes(cid, path) != content.encode():
+            raise SandboxError("Source write integrity failure")
+
     async def write_file_content(self, container_id: str, file_path: str, content: str) -> None:
         """Write a UTF-8 file inside the container as agent_user.
 
@@ -514,6 +641,9 @@ class SandboxManager:
             SandboxError: Any other failure.
         """
         container = self._container(container_id)
+        if getattr(self, "sealed", False):
+            await self._replace_source(container_id, file_path, content)
+            return
         target = self.resolve_path(file_path)
         stage_name = f".repopilot_stage_{uuid.uuid4().hex}"
         stage = posixpath.join("/tmp", stage_name)

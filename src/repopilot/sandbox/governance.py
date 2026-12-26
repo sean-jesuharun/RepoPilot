@@ -323,7 +323,12 @@ rm -f -- {lst}
         """
         ws = shlex.quote(self.workspace_dir)
         base = shlex.quote(base_sha)
-        code, out, err = await sandbox.exec_as_root(
+        run = (
+            sandbox.exec_as_agent
+            if getattr(sandbox, "agent_only_init", False)
+            else sandbox.exec_as_root
+        )
+        code, out, err = await run(
             container_id,
             f"cd {ws} && git -c core.quotepath=off diff --name-only -z {base} --"
             " && printf '\\0' && git -c core.quotepath=off ls-files --others -z",

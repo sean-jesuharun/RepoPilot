@@ -31,9 +31,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from repopilot.exceptions import GovernanceViolation
+from repopilot.exceptions import GovernanceViolation, SandboxError
 from repopilot.llm.client import INVALID_ARGUMENTS_KEY
-from repopilot.models import AgentState, ToolCall, ToolDefinition, ToolResult
+from repopilot.models import AgentState, ToolCall, ToolDefinition, ToolParameter, ToolResult
 from repopilot.sandbox.governance import SCRATCHPAD_DIR, GovernanceManager
 from repopilot.telemetry.tracer import ExecutionTracer
 from repopilot.tools.filesystem import (
@@ -55,8 +55,22 @@ ALL_TOOLS: list[ToolDefinition] = [
     CREATE_FILE,
     RUN_COMMAND,
 ]
-_BY_NAME = {t.name: t for t in ALL_TOOLS}
-WRITE_TOOLS = frozenset({EDIT_FILE.name, CREATE_FILE.name})
+MOVE = ToolDefinition(
+    name="move_source",
+    description="Move a file, or omit destination to delete it. Requires a read_file_lines hash.",
+    parameters=[
+        ToolParameter(name="path", type="string", description="Existing source file"),
+        ToolParameter(name="sha256", type="string", description="Digest from read_file_lines"),
+        ToolParameter(
+            name="destination",
+            type="string",
+            description="New path in existing directory, omit to delete",
+            required=False,
+        ),
+    ],
+)
+_BY_NAME = {t.name: t for t in [*ALL_TOOLS, MOVE]}
+WRITE_TOOLS = frozenset({EDIT_FILE.name, CREATE_FILE.name, MOVE.name})
 
 # Plan §9.1, plus edit_file in REPRODUCE (scratchpad only, VERIFICATION_FINDINGS F15): in a
 # live run the model wanted to fix its reproduction script and had to rm + recreate it.
@@ -120,6 +134,7 @@ class ToolRouter:
         self.fs = FilesystemTools(sandbox, container_id)
         self.shell = ShellTool(sandbox, container_id)
         self.detector = WorkspaceChangeDetector(sandbox, container_id)
+        self.strict = False
 
     # --- Availability ---
 
@@ -134,6 +149,13 @@ class ToolRouter:
         """
         if self.current_state not in ACTIVE_STATES:
             return []
+        if self.strict:
+            return [
+                t
+                for t in [*ALL_TOOLS, MOVE]
+                if t.name != "run_command"
+                and (t.name not in WRITE_TOOLS or self.current_state is AgentState.PATCH)
+            ]
         if not self.gate_tools_by_state:
             return list(ALL_TOOLS)
         return [_BY_NAME[name] for name in STATE_TOOLS[self.current_state]]
@@ -148,9 +170,29 @@ class ToolRouter:
         """Execute one tool call with all checks, recording it in the tracer."""
         state = self.current_state
         correlation_id = self.tracer.record_tool_call(
-            tool_call.tool_name, tool_call.arguments, state
+            tool_call.tool_name,
+            tool_call.arguments,
+            state,
+            **({"provider_id": tool_call.call_id} if self.strict else {}),
         )
         result = await self._execute(tool_call, state)
+        if self.strict and tool_call.tool_name == READ_FILE_LINES.name and result.success:
+            from repopilot.telemetry.storage import digest
+
+            if path := result.metadata.get("path"):
+                content = await self.sandbox.get_file_content(self.container_id, path)
+                result.output += f"\nsha256={digest(content)}"
+        if self.strict and result.governance_blocked:
+            self.tracer.record_event(
+                "governance_block",
+                state=state,
+                data={
+                    "correlation_id": correlation_id,
+                    "tool_name": tool_call.tool_name,
+                    "reason": result.error,
+                    "target_path": tool_call.arguments.get("path", ""),
+                },
+            )
         result = result.model_copy(update={"call_id": tool_call.call_id})
         self.tracer.record_tool_result(
             correlation_id,
@@ -160,6 +202,8 @@ class ToolRouter:
             error=result.error,
             governance_blocked=result.governance_blocked,
         )
+        if self.strict:
+            result.metadata["correlation_id"] = correlation_id
         return result
 
     async def _execute(self, call: ToolCall, state: AgentState) -> ToolResult:
@@ -176,12 +220,43 @@ class ToolRouter:
         if problem:
             return self._error(call, problem)
 
+        if self.strict and "path" in args:
+            rel = self.governance.normalize_path(args["path"])
+            if not rel or "\x00" in rel or ".git" in rel.split("/") or _in_scratchpad(rel):
+                return self._error(call, "Restricted path.", governance_blocked=True)
+            import shlex
+
+            path = shlex.quote(
+                self.sandbox.config.workspace_dir.rstrip("/") + ("/" + rel if rel != "." else "")
+            )
+            code, _, _ = await self.sandbox.exec_as_root(
+                self.container_id, f'test "$(realpath -m -- {path})" = {path}'
+            )
+            if code:
+                return self._error(call, "Symlinks are not supported.", governance_blocked=True)
         if name in WRITE_TOOLS:
             blocked = self._check_write(call, args["path"], state)
             if blocked is not None:
                 return blocked
+            if self.strict and name == MOVE.name:
+                dest = args.get("destination")
+                if dest is not None:
+                    blocked = self._check_write(call, dest, state)
+                    if blocked is not None:
+                        return blocked
+                try:
+                    changed = await self.sandbox.move_source(self.container_id, **args)
+                except SandboxError as exc:
+                    return self._error(call, str(exc), governance_blocked=True)
+                return ToolResult(
+                    tool_name=name,
+                    call_id=call.call_id,
+                    success=True,
+                    output=f"Updated {changed}",
+                    metadata={"changed_paths": changed},
+                )
             result = await self._dispatch(name, args, call.call_id)
-            if result.governance_blocked:  # The OS lock refused the write.
+            if result.governance_blocked and not self.strict:
                 self.tracer.record_governance_block(name, args["path"], "os_lock", state)
             if result.success and "path" in result.metadata:
                 result.metadata["changed_paths"] = [result.metadata["path"]]
@@ -255,7 +330,10 @@ class ToolRouter:
             try:
                 self.governance.check_write_allowed(path)
             except GovernanceViolation as violation:
-                self.tracer.record_governance_block(call.tool_name, path, "protected_path", state)
+                if not self.strict:
+                    self.tracer.record_governance_block(
+                        call.tool_name, path, "protected_path", state
+                    )
                 return self._error(call, str(violation), governance_blocked=True)
         return None
 
