@@ -131,6 +131,9 @@ class PostEditHookRunner:
         self.lint_command = lint_command
         self.test_command = test_command
         self.compactor = compactor or OutputCompactor(roots=[sandbox.config.workspace_dir])
+        self.scoped = False
+        self.simple_verification = False
+        self.base_check = None
         self.full_suite_fallback = full_suite_fallback
         self._test_files: list[str] | None = None
 
@@ -297,12 +300,39 @@ class PostEditHookRunner:
             parts.append(f"Reproduction script {script}: {verdict}" + (f"\n{body}" if body else ""))
 
         related = self.find_related_tests(path, await self.list_test_files())
-        if related or self.full_suite_fallback:
+        if related or self.full_suite_fallback or self.scoped:
             ran_anything = True
             targets = " ".join(shlex.quote(t) for t in related)
             command = f"{self.test_command} {targets}".strip()
-            code, out, err = await self.sandbox.exec_as_agent(self.container_id, command)
+            if self.scoped:
+                from repopilot.orchestrator.runners import targeted
+                from repopilot.orchestrator.stages import execute_checks
+
+                command = targeted(self.test_command, related)
+                code, out, stages = await execute_checks(self.sandbox, self.container_id, command)
+                err = ""
+            else:
+                code, out, err = await self.sandbox.exec_as_agent(self.container_id, command)
             ok = code in (0, PYTEST_NO_TESTS_EXIT)
+            if self.scoped:
+                from repopilot.orchestrator.verification import classify, compare
+
+                current = classify(
+                    code,
+                    out,
+                    stages=stages,
+                    scope=command,
+                    plan=self.base_check.plan if self.base_check else "",
+                )
+                status = (
+                    compare(self.base_check, current, simple=self.simple_verification)
+                    if command == self.test_command and self.base_check
+                    else "comparison_unavailable"
+                )
+                ok = status in ("passed", "known") or (
+                    status == "comparison_unavailable" and current.status == "passed"
+                )
+                parts.append(f"Check {command}: {current.status}, {status}")
             passed &= ok
             scope = ", ".join(related) if related else "full suite"
             verdict = "passed" if ok else ("TIMED OUT" if code == TIMEOUT_EXIT_CODE else "FAILED")
@@ -340,6 +370,13 @@ class PostEditHookRunner:
             results.append(await self.run_lint_check(edited_file_path))
             results.append(await self.run_tests(edited_file_path, reproduction_script))
         for result in results:
+            if result.skipped and self.scoped:
+                self.tracer.record_event(
+                    "hook_skipped",
+                    state=state,
+                    data={"name": result.hook_name, "reason": result.output},
+                )
+                continue
             self.tracer.record_hook_result(
                 result.hook_name, result.passed, result.output, state, file_path=result.file_path
             )

@@ -9,6 +9,7 @@ description = "Agent Harness for Autonomous Software Maintenance"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "packaging>=23",
     "pydantic>=2.5,<3",
     "pyyaml>=6.0,<7",
     "click>=8.1,<9",
