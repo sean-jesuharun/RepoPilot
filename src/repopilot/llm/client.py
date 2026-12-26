@@ -46,6 +46,7 @@ from tenacity import (
 from tenacity.wait import wait_base
 
 from repopilot.exceptions import ModelError
+from repopilot.llm.codex import ENDPOINT, PROVIDER, CodexCLI
 from repopilot.models import Message, MessageRole, ModelConfig, ToolCall, ToolDefinition
 
 logger = logging.getLogger(__name__)
@@ -159,8 +160,11 @@ class LLMClient:
             timeout_seconds: Per-request HTTP timeout.
         """
         self.config = config
-        self._owns_http_client = http_client is None
-        self._http = http_client or httpx.AsyncClient(timeout=timeout_seconds)
+        self.codex = CodexCLI(config) if config.provider.lower() == PROVIDER else None
+        self._owns_http_client = http_client is None and self.codex is None
+        self._http = http_client
+        if self._owns_http_client:
+            self._http = httpx.AsyncClient(timeout=timeout_seconds)
         self._max_attempts = max_attempts
         self._retry_wait = retry_wait or wait_retry_after(
             wait_exponential(multiplier=1, min=1, max=30)
@@ -171,7 +175,7 @@ class LLMClient:
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if this instance created it."""
-        if self._owns_http_client:
+        if self._owns_http_client and self._http is not None:
             await self._http.aclose()
 
     async def __aenter__(self) -> LLMClient:
@@ -192,10 +196,14 @@ class LLMClient:
     @property
     def endpoint(self) -> str:
         """The full chat completions URL."""
+        if self.codex:
+            return ENDPOINT
         return self.config.base_url.rstrip("/") + "/chat/completions"
 
     def _headers(self) -> dict[str, str]:
         """Request headers. The API key falls back to the provider's env var."""
+        if self.codex:
+            return {}
         headers = {"Content-Type": "application/json"}
         api_key = self.config.api_key or os.environ.get(api_key_env_var(self.config.provider), "")
         if api_key:
@@ -272,14 +280,17 @@ class LLMClient:
         payload: dict[str, Any] = {
             "model": self.config.model_name,
             "messages": self.format_messages(messages),
-            "temperature": self.config.temperature,
         }
+        if not self.codex:
+            payload["temperature"] = self.config.temperature
         token_field = (
             "max_completion_tokens"
             if provider in _MAX_COMPLETION_TOKENS_PROVIDERS
             else "max_tokens"
         )
-        payload[token_field] = self.config.max_completion_tokens
+        payload[token_field] = (
+            getattr(self, "completion_cap", None) or self.config.max_completion_tokens
+        )
         if tools:
             payload["tools"] = self.format_tools_for_model(tools)
             if provider not in _NO_TOOL_CHOICE_PROVIDERS:
@@ -299,6 +310,8 @@ class LLMClient:
         messages: list[Message],
         tools: list[ToolDefinition] | None = None,
         tool_choice: str = "auto",
+        *,
+        prepared_payload: dict[str, Any] | None = None,
     ) -> tuple[Message, int, int, float]:
         """Send a chat completion request.
 
@@ -311,8 +324,26 @@ class LLMClient:
             has ``tool_calls`` set when the model called tools, else ``tool_calls=None``.
             ``duration_ms`` covers all attempts.
         """
-        payload = self.build_payload(messages, tools, tool_choice)
+        payload = (
+            prepared_payload
+            if prepared_payload is not None
+            else self.build_payload(messages, tools, tool_choice)
+        )
         start = time.perf_counter()
+        if self.codex:
+            self.transport_retries = 0
+            self.codex.metadata = {}
+            await self._pace()
+            stop = getattr(self, "campaign_stop", None)
+            if stop and stop.is_set():
+                raise ModelError("Codex campaign paused")
+            try:
+                message, prompt, completion = await self.codex.complete(payload, tools)
+            except (ModelError, asyncio.CancelledError):
+                if stop:
+                    stop.set()
+                raise
+            return message, prompt, completion, (time.perf_counter() - start) * 1000
         try:
             async for attempt in AsyncRetrying(
                 stop=stop_after_attempt(self._max_attempts),
@@ -321,7 +352,12 @@ class LLMClient:
                 reraise=False,
             ):
                 with attempt:
+                    self.transport_retries = attempt.retry_state.attempt_number - 1
+                    if getattr(self, "campaign_stop", None) and self.campaign_stop.is_set():
+                        raise ModelError("HTTP 402: campaign paused")
                     await self._pace()
+                    if getattr(self, "campaign_stop", None) and self.campaign_stop.is_set():
+                        raise ModelError("HTTP 402: campaign paused")
                     raw = await self._post_once(payload)
         except RetryError as err:
             last = err.last_attempt.exception()
@@ -368,8 +404,46 @@ class LLMClient:
                 now = time.monotonic()
         self._last_request_start = now
 
-    async def _post_once(self, payload: dict[str, Any]) -> dict[str, Any]:
+    async def review_once(self, payload: dict, receipt: dict) -> str:
+        """One content-only dispatch. Never use chat's tool parser or retry loop."""
+        if "tools" in payload or "tool_choice" in payload:
+            raise ValueError("review cannot use tools")
+        if self.codex:
+            transport = CodexCLI(self.config)
+            try:
+                msg, _, _ = await transport.complete(payload, [])
+            finally:
+                receipt.update(transport.metadata)
+            if msg.tool_calls:
+                raise ValueError("unexpected action")
+            return msg.content
+        try:
+            body = await self._post_once(payload, strict=True)
+        except _RetryableError:
+            raise ModelError("Review transport unavailable") from None
+        usage = body.get("usage")
+        if isinstance(usage, dict):
+            receipt.update(
+                input_tokens=usage.get("prompt_tokens"),
+                output_tokens=usage.get("completion_tokens"),
+            )
+        choices = body.get("choices")
+        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+            raise ValueError("invalid review choices")
+        message = choices[0].get("message")
+        if (
+            not isinstance(message, dict)
+            or message.get("role", "assistant") != "assistant"
+            or any(message.get(k) is not None for k in ("tool_calls", "function_call", "refusal"))
+            or choices[0].get("finish_reason") not in (None, "stop")
+        ):
+            raise ValueError("invalid review envelope")
+        return message.get("content")
+
+    async def _post_once(self, payload: dict[str, Any], *, strict: bool = False) -> dict[str, Any]:
         """Make one HTTP attempt. Raises _RetryableError for transient failures."""
+        if self.codex or self._http is None:
+            raise ModelError("HTTP transport unavailable")
         try:
             response = await self._http.post(self.endpoint, json=payload, headers=self._headers())
         except (httpx.TimeoutException, httpx.TransportError) as err:
@@ -380,10 +454,19 @@ class LLMClient:
                 f"HTTP {response.status_code}: {_snippet(response.text)}",
                 retry_after=retry_after_seconds(response),
             )
+        if response.status_code == 402:
+            if getattr(self, "campaign_stop", None):
+                self.campaign_stop.set()
+            raise ModelError("HTTP 402: provider credit unavailable")
         if response.status_code >= 400:
             raise ModelError(f"HTTP {response.status_code}: {_snippet(response.text)}")
         try:
-            body = response.json()
+            if strict:
+                from repopilot.llm.codex import _object
+
+                body = _object(response.content)
+            else:
+                body = response.json()
         except ValueError as err:
             raise ModelError(f"LLM response is not JSON: {_snippet(response.text)}") from err
         if not isinstance(body, dict):
@@ -393,6 +476,10 @@ class LLMClient:
         if "error" in body and not body.get("choices"):
             error = body["error"] if isinstance(body["error"], dict) else {"message": body["error"]}
             code = error.get("code")
+            if str(code) == "402":
+                if getattr(self, "campaign_stop", None):
+                    self.campaign_stop.set()
+                raise ModelError("HTTP 402: provider credit unavailable")
             if isinstance(code, int) and code in RETRYABLE_STATUS_CODES:
                 raise _RetryableError(f"Provider error {code}: {_snippet(error)}")
             raise ModelError(f"Provider error: {_snippet(error)}")
@@ -440,7 +527,8 @@ class LLMClient:
             return calls
         return _parse_freeform_json_calls(content, schema)
 
-    def validate_tool_call(self, call: ToolCall, tools: list[ToolDefinition]) -> list[str]:
+    @staticmethod
+    def validate_tool_call(call: ToolCall, tools: list[ToolDefinition]) -> list[str]:
         """Check a parsed call against the tool schemas (best effort).
 
         Returns:
