@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from repopilot.models import AgentState, ExecutionTrace, TraceEvent
+from repopilot.telemetry.storage import check_patch, journal, safe
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +71,34 @@ class ExecutionTracer:
             model=model,
             harness_config=harness_config,
         )
+        self.secrets = ()
         self._finalized = False
         self._listeners: list[Callable[[TraceEvent], None]] = []
+
+    def redact(self, value):
+        return safe(value, secrets=self.secrets)
+
+    def configure_v2(self, metadata: dict[str, Any], directory: Path | None = None) -> None:
+        self.directory = directory
+        self._trace.schema_version = 2
+        self._trace.manifest = self.redact(metadata)
+        self._trace.repo = safe(self._trace.repo)
+        self._trace.issue = self.redact(self._trace.issue)
+        if directory:
+            directory.mkdir(parents=True, exist_ok=False)
+            self._journal = directory / "partial.jsonl"
+            self.record_event(
+                "attempt_started", data={"run_id": self._trace.run_id, "status": "incomplete"}
+            )
+
+    def checkpoint(self, patch: str) -> None:
+        from repopilot.telemetry.storage import atomic
+
+        check_patch(patch)
+        if self.redact(patch) != patch:
+            raise ValueError("Sensitive checkpoint")
+        if self.directory:
+            atomic(self.directory / "checkpoint.diff", patch)
 
     @property
     def has_initial_llm_request(self) -> bool:
@@ -87,6 +114,13 @@ class ExecutionTracer:
         with self._lock:
             if self._trace.initial_llm_request is not None:
                 return
+            if self._trace.schema_version == 2:
+                from urllib.parse import urlsplit
+
+                parts = urlsplit(endpoint)
+                endpoint = parts._replace(
+                    netloc=parts.netloc.rsplit("@", 1)[-1], query="", fragment=""
+                ).geturl()
             request = {"endpoint": endpoint, "payload": json.loads(json.dumps(payload))}
             canonical = json.dumps(
                 request, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -97,7 +131,18 @@ class ExecutionTracer:
                 separators=(",", ":"),
                 ensure_ascii=False,
             ).encode("utf-8")
-            self._trace.initial_llm_request = request
+            self._trace.initial_llm_request = (
+                self.redact(request) if self._trace.schema_version == 2 else request
+            )
+            if self._trace.schema_version == 2:
+                url = urlsplit(endpoint)
+                self._trace.manifest.update(
+                    endpoint=safe(f"{url.scheme}://{url.hostname}{url.path}"),
+                    redacted=request != self._trace.initial_llm_request,
+                    tool_schema_hash=hashlib.sha256(
+                        json.dumps(payload.get("tools", []), sort_keys=True).encode()
+                    ).hexdigest(),
+                )
             self._trace.initial_llm_request_sha256 = hashlib.sha256(canonical).hexdigest()
             self._trace.initial_messages_sha256 = hashlib.sha256(messages_canonical).hexdigest()
 
@@ -129,15 +174,26 @@ class ExecutionTracer:
             tokens_completion: Completion tokens consumed by this event.
             duration_ms: How long the event took, in milliseconds.
         """
+        if self._trace.schema_version == 2:
+            sanitized = self.redact(data or {})
+            if sanitized != (data or {}):
+                sanitized["redacted"] = True
+            if event_type == "execution_plan":
+                self._trace.manifest.update(
+                    plan_id=sanitized.get("fingerprint"), image_id=sanitized.get("image_id")
+                )
+            data = sanitized
         event = TraceEvent(
             event_type=event_type,
             state=state,
-            data=dict(data) if data else {},
+            data=dict(data or {}),
             tokens_prompt=tokens_prompt,
             tokens_completion=tokens_completion,
             duration_ms=duration_ms,
         )
         with self._lock:
+            if getattr(self, "_journal", None):
+                journal(self._journal, event)
             self._events.append(event)
         for listener in list(self._listeners):
             try:
@@ -158,7 +214,9 @@ class ExecutionTracer:
             data={"from_state": from_state.value, "to_state": to_state.value, "reason": reason},
         )
 
-    def record_tool_call(self, tool_name: str, arguments: dict[str, Any], state: AgentState) -> str:
+    def record_tool_call(
+        self, tool_name: str, arguments: dict[str, Any], state: AgentState, *, provider_id: str = ""
+    ) -> str:
         """Record a tool invocation.
 
         Returns:
@@ -174,6 +232,7 @@ class ExecutionTracer:
                 "correlation_id": correlation_id,
                 "tool_name": tool_name,
                 "arguments": dict(arguments),
+                **({"provider_id": provider_id} if provider_id else {}),
             },
         )
         return correlation_id
@@ -213,6 +272,9 @@ class ExecutionTracer:
         self.record_event(
             EVENT_LLM_CALL,
             state=state,
+            data={"role": "solver"}
+            if self._trace.manifest.get("policy_revision") in ("v2.3", "v2.4")
+            else None,
             tokens_prompt=tokens_prompt,
             tokens_completion=tokens_completion,
             duration_ms=duration_ms,
@@ -242,6 +304,12 @@ class ExecutionTracer:
             data["file_path"] = file_path
         self.record_event(EVENT_HOOK_RESULT, state=state, data=data)
 
+    def verdict(self, reason: str, check: str, candidate: str) -> None:
+        self._trace.manifest["base"] = self._trace.base_sha
+        self._trace.stop_reason = safe(reason)
+        self._trace.check_verdict = check
+        self._trace.candidate_hash = candidate
+
     def set_base_sha(self, base_sha: str) -> None:
         """Record the resolved base commit (known only once the sandbox is up)."""
         with self._lock:
@@ -265,6 +333,10 @@ class ExecutionTracer:
         recomputes the totals with the new arguments.
         """
         with self._lock:
+            if self._trace.schema_version == 2:
+                check_patch(patch_diff)
+                if patch_diff != self.redact(patch_diff):
+                    raise ValueError("Sensitive patch")
             self._trace.final_state = final_state
             self._trace.patch_diff = patch_diff
             self._trace.resolved = resolved
@@ -293,4 +365,6 @@ class ExecutionTracer:
             trace = self._trace.model_copy(deep=True)
             trace.events = [e.model_copy(deep=True) for e in self._events]
         trace.total_tokens = sum(e.tokens_prompt + e.tokens_completion for e in trace.events)
+        if trace.schema_version == 2:
+            return ExecutionTrace.model_validate(self.redact(trace.model_dump()))
         return trace

@@ -5,10 +5,10 @@ from __future__ import annotations
 import enum
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_serializer
 
 
 # --- FSM States ---
@@ -31,22 +31,26 @@ class BudgetConfig(BaseModel):
     max_steps: int = Field(default=40, ge=1, description="Maximum agent loop iterations")
     max_retries: int = Field(default=4, ge=1, description="Max PATCH->VERIFY retry cycles")
     max_total_tokens: int = Field(default=200_000, ge=1000, description="Total token hard limit")
+    max_elapsed_seconds: int = Field(default=3600, ge=1)
+    context_window: int = Field(default=128000, ge=256)
     max_step_tokens: int = Field(
         default=16_000, ge=256, description="Max tokens per single LLM call"
     )
 
 
 class ModelConfig(BaseModel):
-    """Settings for the open-weight LLM endpoint."""
+    """Settings for a chat endpoint or the opt-in Codex CLI transport."""
 
     provider: str = Field(
         default="openrouter",
-        description="'ollama', 'openrouter', 'together', 'vercel', 'openai_compat'",
+        description="'ollama', 'openrouter', 'together', 'vercel', 'openai_compat', 'codex_cli'",
     )
     model_name: str = Field(default="qwen/qwen3-coder", description="Model identifier")
     base_url: str = Field(default="https://openrouter.ai/api/v1", description="API base URL")
     api_key: str = Field(default="", description="API key (empty for local Ollama)")
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    codex_effort: Literal["low", "medium", "high", "xhigh"] = "low"
+    codex_timeout_seconds: int = Field(default=180, ge=1, le=1800)
     max_completion_tokens: int = Field(default=8192, ge=128)
     min_request_interval_seconds: float = Field(
         default=0.0,
@@ -111,9 +115,70 @@ class AblationProfile(FeatureFlags):
         return FeatureFlags.model_validate(self.model_dump(exclude={"description"}))
 
 
+class ReviewedFailure(BaseModel):
+    """An operator-reviewed exception for a particular unrelated baseline failure."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+    signature: str = Field(min_length=1)
+    justification: str = Field(min_length=8)
+    base: str = Field(min_length=1)
+
+
+class ReviewConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    mode: Literal["off", "proof", "shadow", "assist"] = "off"
+    timeout_seconds: int = Field(default=60, ge=1, le=60)
+    max_tokens: int = Field(default=20000, ge=1024, le=20000)
+    output_tokens: int = Field(default=1024, ge=128, le=1024)
+
+
 class HarnessConfig(BaseModel):
     """Top-level configuration for a RepoPilot run."""
 
+    _command_pins: frozenset[str] = PrivateAttr(default=frozenset())
+
+    def model_post_init(self, context: Any) -> None:
+        self._command_pins = frozenset(self.model_fields_set & {"test_command", "lint_command"})
+
+    def command_pinned(self, name: str) -> bool:
+        return name in self._command_pins
+
+    harness_revision: Literal["legacy", "v2"] = "legacy"
+    verification_policy: Literal["simple", "strict"] | None = None
+    review: ReviewConfig = Field(default_factory=ReviewConfig)
+
+    @model_serializer(mode="wrap")
+    def serialize_config(self, handler):
+        data = handler(self)
+        if self.verification_policy is None:
+            data.pop("verification_policy", None)
+        if self.review.mode == "off":
+            data.pop("review", None)
+        return data
+
+    @property
+    def v2(self) -> bool:
+        return self.harness_revision == "v2"
+
+    @property
+    def simple_verification(self) -> bool:
+        return self.v2 and self.review.mode == "off" and self.verification_policy != "strict"
+
+    def validate_revision(self, profile: str) -> None:
+        if self.verification_policy and not self.v2:
+            raise ValueError("Verification policy requires v2")
+        if self.verification_policy == "simple" and self.review.mode != "off":
+            raise ValueError("Simple verification requires review off")
+        if self.review.mode != "off" and (not self.v2 or profile != "full"):
+            raise ValueError("Contextual verification requires v2 and explicit full profile")
+        if self.v2 and (profile not in ("full", "custom") or self.features != FeatureFlags()):
+            raise ValueError("v2 requires the full profile and all capabilities")
+
+    attempt: int = Field(default=1, ge=1)
+    require_lint: bool = False
+    required_tests: tuple[str, ...] = ()
+    case_tests: dict[str, str] = Field(default_factory=dict)
+    unrelated_failures: dict[str, ReviewedFailure] = Field(default_factory=dict)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     model: ModelConfig = Field(default_factory=ModelConfig)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
@@ -137,7 +202,11 @@ class HarnessConfig(BaseModel):
             The validated HarnessConfig. Keys missing from the file take their defaults.
         """
         data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-        return cls.model_validate(data)
+        config = cls.model_validate(data)
+        shipped = Path(__file__).resolve().parents[2] / "configs" / "default_harness.yaml"
+        if Path(path).resolve() == shipped:
+            config._command_pins = frozenset()
+        return config
 
 
 def load_ablation_profiles(path: Path) -> dict[str, AblationProfile]:
@@ -258,3 +327,22 @@ class ExecutionTrace(BaseModel):
     total_duration_ms: float = 0.0
     patch_diff: str = ""
     resolved: bool = False
+    schema_version: int = 1
+    manifest: dict[str, Any] = Field(default_factory=dict)
+    stop_reason: str = ""
+    candidate_hash: str = ""
+    check_verdict: str = "unknown"
+
+    @property
+    def review_usage(self):
+        if self.manifest.get("policy_revision") not in ("v2.3", "v2.4"):
+            return None
+        calls = [e for e in self.events if e.event_type == "llm_call"]
+        reviews = [e for e in calls if e.data.get("role") == "reviewer"]
+        return dict(
+            calls=len(reviews),
+            solver_calls=len(calls) - len(reviews),
+            tokens=sum(e.tokens_prompt + e.tokens_completion for e in reviews),
+            duration_ms=sum(e.duration_ms for e in reviews),
+            estimated=any(not e.data.get("usage_known") for e in reviews),
+        )
