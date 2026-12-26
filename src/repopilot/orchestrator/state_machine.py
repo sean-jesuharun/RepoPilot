@@ -116,6 +116,7 @@ class AgentFSM:
         self._state = AgentState.INIT
         self._evidence: ReproductionEvidence | None = None
         self.last_reproduction_reason = ""
+        self.resume_state = None
 
     @property
     def current_state(self) -> AgentState:
@@ -134,6 +135,13 @@ class AgentFSM:
     def allowed_targets(self) -> set[AgentState]:
         """States reachable from the current one (before the reproduction check)."""
         targets = set(self.VALID_TRANSITIONS[self._state])
+        if self.config.v2 and self._state is AgentState.PATCH:
+            targets.add(AgentState.REPRODUCE)
+        if self.config.v2 and self.resume_state:
+            if self._state is self.resume_state:
+                targets.add(AgentState.EXPLORE)
+            elif self._state is AgentState.EXPLORE and self.reproduction_confirmed:
+                targets.add(self.resume_state)
         if self._state is AgentState.EXPLORE and not self.gate_enabled:
             targets.add(AgentState.PATCH)
         return targets
@@ -171,7 +179,11 @@ class AgentFSM:
                 f"the bug. {self.last_reproduction_reason}".strip()
             )
         previous = self._state
+        if self.config.v2 and previous is AgentState.PATCH and to_state is AgentState.REPRODUCE:
+            self._evidence = None
         self._state = to_state
+        if to_state is self.resume_state:
+            self.resume_state = None
         self.tracer.record_state_transition(previous, to_state, reason)
 
     # --- Reproduction gate ---

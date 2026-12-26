@@ -165,18 +165,47 @@ def run_facts(trace: ExecutionTrace) -> dict[str, Any]:
     all_verifications = _events(trace, "verification")
     verifications = [e for e in all_verifications if e.data.get("context") != "after_revert"]
     after_revert = [e for e in all_verifications if e.data.get("context") == "after_revert"]
-    last_verification = (after_revert or verifications or [None])[-1]
+    selected = after_revert or verifications
+    if trace.schema_version == 2:
+        selected = [
+            event
+            for event in selected
+            if trace.candidate_hash and event.data.get("candidate") == trace.candidate_hash
+        ]
+        # Only checks after the latest case qualification can attest to this export.
+        cases = _events(trace, "example")
+        if cases:
+            latest = cases[-1].data
+            selected = [
+                e
+                for e in selected
+                if latest.get("confirmed")
+                and e.data.get("case") == latest.get("id")
+                and e.data.get("plan") == latest.get("plan")
+            ]
+    last_verification = (selected or [None])[-1]
     # Latest lint result per file; lint passes only if every file's latest result passed.
     latest_lint: dict[str, bool] = {}
     for hook in _events(trace, EVENT_HOOK_RESULT):
+        if trace.schema_version == 2:
+            continue
         if hook.data.get("hook_name") == "lint_check":
             latest_lint[hook.data.get("file_path", "")] = bool(hook.data.get("passed"))
+    if trace.schema_version == 2 and last_verification:
+        latest_lint = last_verification.data.get("lint", {})
     audits = _events(trace, "governance_audit")
     failures = _events(trace, "run_failed")
     env = _events(trace, "environment")
     return {
         "steps": len(_events(trace, EVENT_LLM_CALL)),
-        "retries": sum(1 for e in verifications if not e.data.get("passed")),
+        "retries": (
+            sum(
+                e.data.get("from_state") == "VERIFY" and e.data.get("to_state") == "PATCH"
+                for e in _events(trace, EVENT_STATE_TRANSITION)
+            )
+            if trace.review_usage is not None
+            else sum(1 for e in verifications if not e.data.get("passed"))
+        ),
         "verification": last_verification.data if last_verification else None,
         "lint": all(latest_lint.values()) if latest_lint else None,
         "governance_blocks": len(_events(trace, EVENT_GOVERNANCE_BLOCK)),
@@ -276,6 +305,72 @@ class ReportGenerator:
             "- Lint (new issues only): "
             + ("not run" if lint is None else ("pass" if lint else "FAIL")),
         ]
+        if trace.manifest.get("policy_revision") == "v2.5":
+            verification_lines.append(
+                "- Simple local verification (v2.5). Official grading is separate."
+            )
+            comparison = verification.get("comparison", {})
+            new_failures = comparison.get("new_failures", [])
+            for field, label in (
+                ("existing_failures", "Warning — matching baseline failures"),
+                ("required_failed", "Required tests failed"),
+                ("missing", "Required tests missing"),
+            ):
+                names = comparison.get(field, [])
+                if names:
+                    verification_lines.append(f"- {label} — " + ", ".join(f"`{n}`" for n in names))
+        if trace.review_usage is not None:
+            stats = trace.review_usage
+            exports = _events(trace, "review_export")
+            execution = exports[-1].data.get("execution") if exports else None
+            decisions = [
+                e.data
+                for e in _events(trace, "verification_decision")
+                if execution
+                and e.data.get("execution") == execution
+                and e.data.get("candidate") == trace.candidate_hash
+            ]
+            decision = decisions[-1].get("decision", {}) if decisions else {}
+            reason = decision.get("reason", "unavailable")
+            if decision.get("action") == "review_required":
+                from repopilot.orchestrator.review.policy import QUESTIONS
+
+                verification_lines.append(
+                    "- Maintainer review required. "
+                    + QUESTIONS.get(reason, "Inspect all unresolved findings together.")
+                )
+            if decisions:
+                original = decisions[-1].get("original", "unknown")
+                verification_lines.append(
+                    f"- Original local verdict {original}, effective verdict {trace.check_verdict}"
+                )
+                for event in _events(trace, "verification_findings"):
+                    if event.data.get("execution") != execution:
+                        continue
+                    for item in event.data.get("findings", [])[:12]:
+                        label = item["reason"].replace("_", " ")
+                        disposition = (
+                            "confirmed" if item["id"] in decision.get("proven", []) else "open"
+                        )
+                        verification_lines.append(
+                            f"- {item['id']} ({item['origin']}) {label}, {disposition}"
+                        )
+            verification_lines.extend(
+                [
+                    f"- Verification policy {trace.manifest['policy_revision']}, decision {reason}",
+                    f"- Solver calls {stats['solver_calls']}, reviewer calls {stats['calls']}, "
+                    f"review tokens {stats['tokens']}"
+                    + (" (estimated)" if stats["estimated"] else ""),
+                ]
+            )
+        if trace.schema_version == 2:
+            verification_lines.extend(
+                [
+                    f"- Clean check verdict: {trace.check_verdict}",
+                    f"- Candidate SHA-256: {trace.candidate_hash or 'none'}",
+                    f"- Completion reason: {trace.stop_reason}",
+                ]
+            )
         if new_failures:
             verification_lines.append(
                 "- New test failures: " + ", ".join(f"`{f}`" for f in new_failures)
@@ -349,6 +444,7 @@ class ReportGenerator:
                 EVENT_STATE_TRANSITION,
                 EVENT_GOVERNANCE_BLOCK,
                 "verification",
+                "verification_decision",
                 "run_failed",
             ):
                 state = event.state.value if event.state else "-"
@@ -433,6 +529,24 @@ class ReportGenerator:
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         paths = {name: output_dir / filename for name, filename in ARTIFACT_FILES.items()}
+        if trace.schema_version == 2:
+            from repopilot.telemetry.storage import atomic, check_patch, digest, safe
+
+            check_patch(patch_diff)
+
+            if patch_diff != trace.patch_diff or (
+                patch_diff and trace.candidate_hash != digest(patch_diff)
+            ):
+                raise ValueError("Export does not match frozen candidate")
+            atomic(paths["patch_diff"], patch_diff)
+            if paths["patch_diff"].read_bytes() != patch_diff.encode():
+                raise ValueError("Persisted patch differs from checkpoint")
+            atomic(paths["pr_description"], safe(pr_description))
+            clean = ExecutionTrace.model_validate(safe(trace.model_dump()))
+            atomic(paths["trace"], clean.model_dump_json(indent=2))
+            (output_dir / "checkpoint.diff").unlink(missing_ok=True)
+            (output_dir / "partial.jsonl").unlink(missing_ok=True)
+            return paths
         paths["patch_diff"].write_text(patch_diff, encoding="utf-8", newline="\n")
         paths["pr_description"].write_text(pr_description, encoding="utf-8", newline="\n")
         paths["trace"].write_text(trace.model_dump_json(indent=2), encoding="utf-8", newline="\n")

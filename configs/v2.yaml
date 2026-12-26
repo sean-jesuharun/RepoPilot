@@ -1,0 +1,10 @@
+# Opt-in full policy. Use --dry-run for a provider-free preflight.
+harness_revision: v2
+budget:
+  max_steps: 80
+  max_total_tokens: 1000000
+  max_step_tokens: 16000
+  max_retries: 4
+sandbox:
+  network_mode: none
+  timeout_seconds: 300
