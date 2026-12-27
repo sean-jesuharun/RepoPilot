@@ -1,6 +1,7 @@
 import pytest
 
-from repopilot.orchestrator.verification import classify, compare
+from repopilot.verification.common.checks import classify
+from repopilot.verification.contextual.assessment import compare
 
 
 @pytest.mark.parametrize(
@@ -42,7 +43,7 @@ def test_identity_and_phase():
 
 def test_waiver_requires_review_and_exact_provenance():
     from repopilot.models import HarnessConfig
-    from repopilot.orchestrator.verification import acceptance
+    from repopilot.verification.contextual.assessment import acceptance
 
     name = "a.py::test_other"
     red = classify(1, f"{name} FAILED\nFAILED {name} - ValueError: old\n1 failed in 1s")
@@ -104,7 +105,7 @@ async def test_unmatched_subset():
 
 def test_frame_function_and_named_obligation():
     from repopilot.models import HarnessConfig
-    from repopilot.orchestrator.verification import acceptance
+    from repopilot.verification.contextual.assessment import acceptance
 
     def red(func, line):
         return classify(

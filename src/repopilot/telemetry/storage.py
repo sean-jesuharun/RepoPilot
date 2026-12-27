@@ -168,17 +168,16 @@ def dependencies():
 
 def manifest(config, profile):
     root = Path(__file__).resolve().parents[1]
+    verification = {}
+    if config.v2:
+        verification["verification_mode"] = config.verification.mode
+        if config.verification.mode == "contextual":
+            verification["reviewer_limits"] = config.verification.model_dump(exclude={"mode"})
     return safe(
         dict(
             revision="v2",
-            policy_revision=(
-                "v2.5"
-                if config.simple_verification
-                else "v2.2"
-                if config.review.mode == "off"
-                else "v2.4"
-            ),
-            **({"review": config.review.model_dump()} if config.review.mode != "off" else {}),
+            policy_revision="v2.6" if config.v2 else "v2.2",
+            **verification,
             attempt=config.attempt,
             dependencies=dependencies(),
             configuration_hash=digest(config.model_dump_json(exclude={"model": {"api_key"}})),

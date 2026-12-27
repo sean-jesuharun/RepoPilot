@@ -8,8 +8,8 @@ import pytest
 from repopilot.benchmark import load_tasks, parse_eval_script, task_config
 from repopilot.models import ExecutionTrace, HarnessConfig
 from repopilot.orchestrator.agent_loop import AgentLoop
-from repopilot.orchestrator.review import packet, replay, reviewer, roundtrip
-from repopilot.orchestrator.review.contracts import Snapshot
+from repopilot.verification.contextual import packet, replay, reviewer, roundtrip
+from repopilot.verification.contextual.contracts import Snapshot
 from tests._support import ScriptedLLM
 
 ROOT = Path("benchmarks/results/v23_gpt_campaign_01")
@@ -39,7 +39,13 @@ def test_historical():
 async def test_confirm_public_roundtrip(monkeypatch):
     trace = archived(4094)
     task = next(t for t in load_tasks(ROOT / "matched.jsonl") if t.instance_id.endswith("4094"))
-    cfg = task_config(HarnessConfig.from_yaml(ROOT / "assist.yaml"), task, "full", None)
+    import yaml
+
+    archived_config = yaml.safe_load((ROOT / "assist.yaml").read_bytes())
+    assert archived_config.pop("review") == {"mode": "assist"}
+    cfg = task_config(
+        HarnessConfig(**archived_config, verification={"mode": "contextual"}), task, "full", None
+    )
 
     def event(name):
         return next(e.data for e in trace.events if e.event_type == name)

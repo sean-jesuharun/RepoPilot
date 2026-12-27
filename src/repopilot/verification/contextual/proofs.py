@@ -5,8 +5,8 @@ import re
 from pathlib import PurePosixPath
 
 from repopilot.exceptions import SandboxError
-from repopilot.orchestrator.obligations import _call, _expected_errors, visible_cases
 from repopilot.sandbox.governance import matches_protected_pattern
+from repopilot.verification.contextual.requirements import _call, _expected_errors, visible_cases
 
 
 async def inventory(loop, missing, *, separate_collection=False):
@@ -306,7 +306,7 @@ def links(loop, snapshot):
         if f.reason == "missing_test" and transcript(issue, f.subject):
             fn = f.subject.split("::")[1]
             if (
-                loop.config.review.mode == "assist"
+                loop.config.verification.mode == "contextual"
                 and any(
                     x.kind == "inventory" and x.id in f.refs and x.text == "absent"
                     for x in snapshot.facts
@@ -327,7 +327,7 @@ def links(loop, snapshot):
 
 async def confirm(loop, snapshot, *, chain=None):
     """Repeat the qualification and check the witness on separate clean replicas."""
-    from repopilot.orchestrator.candidates import IntegrityError, freeze
+    from repopilot.verification.common.candidates import IntegrityError, freeze
 
     from . import roundtrip
     from .facts import identity

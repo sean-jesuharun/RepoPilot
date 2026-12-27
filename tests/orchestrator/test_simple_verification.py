@@ -6,11 +6,14 @@ import pytest
 
 from repopilot.exceptions import SandboxError
 from repopilot.models import HarnessConfig
-from repopilot.orchestrator import candidates
 from repopilot.orchestrator.agent_loop import AgentLoop
-from repopilot.orchestrator.verification import classify, compare, simple_acceptance
 from repopilot.telemetry.storage import manifest
 from repopilot.tools.hooks import PostEditHookRunner
+from repopilot.verification import engine
+from repopilot.verification.common import candidates
+from repopilot.verification.common.checks import classify
+from repopilot.verification.contextual.assessment import compare
+from repopilot.verification.simple import acceptance as simple_acceptance
 from tests._support import ScriptedLLM
 
 A = "tests/test_api.py::test_a"
@@ -36,20 +39,32 @@ def decide(base, current, **kw):
 
 def test_policy_selection():
     simple = HarnessConfig(harness_revision="v2")
-    assert simple.simple_verification
-    assert manifest(simple, "full")["policy_revision"] == "v2.5"
-    assert not HarnessConfig().simple_verification
-    strict = HarnessConfig(harness_revision="v2", verification_policy="strict")
-    assert not strict.simple_verification
-    assert manifest(strict, "full")["policy_revision"] == "v2.2"
-    for mode in ("assist", "proof", "shadow"):
-        cfg = HarnessConfig(harness_revision="v2", review={"mode": mode})
-        assert not cfg.simple_verification
-        cfg.verification_policy = "simple"
-        with pytest.raises(ValueError, match="review off"):
-            cfg.validate_revision("full")
+    assert simple.verification.mode == "simple"
+    assert manifest(simple, "full")["policy_revision"] == "v2.6"
+    assert manifest(simple, "full")["verification_mode"] == "simple"
+    assert "verification" not in HarnessConfig().model_dump()
     with pytest.raises(ValueError, match="requires v2"):
-        HarnessConfig(verification_policy="simple").validate_revision("full")
+        HarnessConfig(verification={"mode": "simple"}).validate_revision("full")
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"verification_policy": "strict"},
+        {"verification_policy": "simple"},
+        {"review": {"mode": "off"}},
+        {"review": {"mode": "assist"}},
+        *(
+            {"verification": {"mode": mode}}
+            for mode in ("off", "assist", "strict", "proof", "shadow")
+        ),
+        {"verification": {"mode": "simple", "max_tokens": 2000}},
+        {"verification": {"mode": "contextual", "max_tokens": 20001}},
+    ],
+)
+def test_reject_unknown_and_retired_modes(settings):
+    with pytest.raises(ValueError):
+        HarnessConfig(harness_revision="v2", **settings)
 
 
 def test_equal_counts_and_changed_reasons():
@@ -124,7 +139,7 @@ async def test_replica(monkeypatch, exit_code, syntax, cleanup, expected):
     fresh.sandbox.path_exists = AsyncMock(return_value=True)
     fresh.sandbox.config.workspace_dir = "/workspace"
     loop._replica = lambda: fresh
-    loop._suite_ok = lambda run: (True, set())
+    loop.verifier.suite = lambda agent, run: (True, {})
     loop.last_check = suite()
     loop.check_status = "passed"
     audit = AsyncMock(return_value=loop.candidate)
@@ -135,11 +150,11 @@ async def test_replica(monkeypatch, exit_code, syntax, cleanup, expected):
         AsyncMock(return_value=Mock(passed=syntax, output="error")),
     )
     if cleanup:
-        result = await candidates.verify_clean(loop, "patch_complete")
+        result = await engine.verify_clean(loop, "patch_complete")
         assert result[0] == (expected == "passed")
         assert loop.check_status == expected
     else:
         with pytest.raises(SandboxError):
-            await candidates.verify_clean(loop, "patch_complete")
+            await engine.verify_clean(loop, "patch_complete")
     assert audit.await_count == 2
     fresh._cleanup.assert_awaited_once()

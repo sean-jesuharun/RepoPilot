@@ -9,8 +9,8 @@ from repopilot.exceptions import ModelError
 from repopilot.llm.client import LLMClient
 from repopilot.orchestrator.budget import BudgetManager
 from repopilot.orchestrator.progress import Progress
-from repopilot.orchestrator.review.packet import build, parse, serialize
-from repopilot.orchestrator.review.reviewer import ask
+from repopilot.verification.contextual.packet import build, parse, serialize
+from repopilot.verification.contextual.reviewer import ask
 from tests.orchestrator.test_contextual_review import make_loop, snapshot
 
 

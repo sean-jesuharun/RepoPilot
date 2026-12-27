@@ -51,7 +51,7 @@ def decide(
     by_id = {a.finding_id: a for a in assessments}
     if set(by_id) != set(ids):
         return original
-    if snapshot.identity.policy == "v2.4" and len(assessments) == len(items):
+    if snapshot.identity.policy in ("v2.4", "v2.6") and len(assessments) == len(items):
         reason = None
         if all(
             f.reason == "known_failure"

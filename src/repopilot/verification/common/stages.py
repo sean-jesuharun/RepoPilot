@@ -43,7 +43,7 @@ async def execute_checks(sandbox, cid, scope):
 
 
 def reconcile(parts, stages, code, scope, plan, revision, duration_ms):
-    from repopilot.orchestrator.verification import CheckResult, classify
+    from repopilot.verification.common.checks import CheckResult, classify
 
     results = tuple(
         classify(rc, log, scope=command, plan=plan, revision=revision)

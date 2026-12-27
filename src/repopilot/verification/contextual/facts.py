@@ -3,8 +3,7 @@
 import re
 import uuid
 
-from repopilot.orchestrator.verification import acceptance, compare
-
+from .assessment import acceptance, compare
 from .contracts import Fact, Finding, Identity, Snapshot, fingerprint
 
 

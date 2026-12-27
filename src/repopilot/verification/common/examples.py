@@ -82,7 +82,7 @@ class Example:
         env = "dict(__name__='__main__',__file__='repopilot_example.py')"
         setup = guard = ""
         if observe:
-            # Only for the straight-line scalar witness validated by review.proofs.
+            # Only for the straight-line scalar witness validated by contextual proofs.
             imp, bind, check = ast.parse(self.script).body
             setup = f"if not __debug__: raise RuntimeError('assertions disabled')\nspace={env}\n"
             env = "space"

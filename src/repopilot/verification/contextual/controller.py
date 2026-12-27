@@ -4,17 +4,16 @@ import asyncio
 
 from repopilot.exceptions import BudgetExhausted, ModelError
 from repopilot.models import AgentState
-from repopilot.orchestrator.candidates import IntegrityError
-from repopilot.orchestrator.verification import acceptance
+from repopilot.verification.common.candidates import IntegrityError
 
 from . import facts, followup, packet, proofs, reviewer
+from .assessment import acceptance
 from .policy import decide
 from .replay import record
 
 
 class Controller:
-    def __init__(self, mode):
-        self.mode = mode
+    def __init__(self):
         self.files = {}
         self.attempted = False
         self.extra = False
@@ -42,7 +41,7 @@ class Controller:
         )
 
     def duplicate(self, loop):
-        if self.mode == "shadow" or not loop.candidate or not loop.example:
+        if not loop.candidate or not loop.example:
             return False
         key = facts.identity(loop)
         previous = self.decisions.get(key)
@@ -73,14 +72,14 @@ class Controller:
                 data={
                     "execution": snap.execution,
                     "attempt": key.attempt,
-                    "mode": self.mode,
+                    "mode": "contextual",
                     "steps_remaining": loop.budget.steps_remaining,
                     **data,
                 },
             )
 
         def guard():
-            if facts.identity(loop) != key or loop.config.review.mode != self.mode:
+            if facts.identity(loop) != key or loop.config.verification.mode != "contextual":
                 raise IntegrityError("Stale verification identity")
 
         guard()
@@ -96,7 +95,7 @@ class Controller:
                 for f in snap.facts
             ],
         )
-        active = context == "patch_complete" and self.mode != "shadow"
+        active = context == "patch_complete"
         eligible = (
             active
             and not snap.passed
@@ -113,7 +112,7 @@ class Controller:
         requested = False
         secrets = loop.tracer.secrets
         if not active:
-            status = "shadow" if self.mode == "shadow" else "diagnostic"
+            status = "diagnostic"
         elif eligible and any(
             not item.complete or not packet.clean(item.text, secrets) for item in snap.facts
         ):
@@ -133,7 +132,7 @@ class Controller:
                         proven = proposed
                         confirmation = snap.key
                         status = "confirmed"
-            elif self.mode == "assist" and not self.attempted and not self.extra:
+            elif not self.attempted and not self.extra:
                 body = packet.build(snap, secrets)
                 status = "incomplete_or_sensitive"
                 if body:
@@ -179,7 +178,7 @@ class Controller:
                             and packet.clean(loop.example.script, secrets)
                         )
             else:
-                status = "proof_only" if self.mode == "proof" else "already_used"
+                status = "already_used"
         if not requested:
             emit("review_admission", reason=status)
         guard()
@@ -189,7 +188,6 @@ class Controller:
             answer.assessments if answer else (),
             repair=repair,
             context=context,
-            shadow=self.mode == "shadow",
         )
         if decision.action == "strengthen_example":
             self.extra = True
@@ -224,7 +222,6 @@ class Controller:
                 repair,
                 secrets,
                 context=context,
-                shadow=self.mode == "shadow",
                 validation=validation,
             ),
         )

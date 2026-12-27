@@ -305,9 +305,13 @@ class ReportGenerator:
             "- Lint (new issues only): "
             + ("not run" if lint is None else ("pass" if lint else "FAIL")),
         ]
-        if trace.manifest.get("policy_revision") == "v2.5":
+        if (
+            trace.manifest.get("policy_revision") == "v2.5"
+            or trace.manifest.get("verification_mode") == "simple"
+        ):
+            revision = trace.manifest.get("policy_revision", "unknown")
             verification_lines.append(
-                "- Simple local verification (v2.5). Official grading is separate."
+                f"- Simple local verification ({revision}). Official grading is separate."
             )
             comparison = verification.get("comparison", {})
             new_failures = comparison.get("new_failures", [])
@@ -333,7 +337,7 @@ class ReportGenerator:
             decision = decisions[-1].get("decision", {}) if decisions else {}
             reason = decision.get("reason", "unavailable")
             if decision.get("action") == "review_required":
-                from repopilot.orchestrator.review.policy import QUESTIONS
+                from repopilot.verification.contextual.policy import QUESTIONS
 
                 verification_lines.append(
                     "- Maintainer review required. "

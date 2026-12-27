@@ -2,7 +2,7 @@ import pytest
 
 from repopilot.models import HarnessConfig
 from repopilot.orchestrator.agent_loop import AgentLoop
-from repopilot.orchestrator.review import facts, proofs
+from repopilot.verification.contextual import facts, proofs
 from tests._support import ScriptedLLM, make_committed_repo, requires_docker
 from tests.integration.test_end_to_end import edit
 from tests.orchestrator.test_review_proofs import ISSUE, SCRIPT
@@ -10,14 +10,12 @@ from tests.orchestrator.test_review_proofs import ISSUE, SCRIPT
 pytestmark = [pytest.mark.integration, requires_docker]
 
 
-@pytest.mark.parametrize("mode", ["off", "shadow", "proof", "assist"])
-async def test_matched_example(tmp_path, mode):
-    from repopilot.orchestrator.review.replay import report
+async def test_matched_example(tmp_path):
+    from repopilot.verification.contextual.replay import report
 
-    # Compare with the original v2.2 control even after the v2.5 default change.
-    loop = solver(tmp_path, mode, policy="strict" if mode == "off" else None)
+    loop = solver(tmp_path)
     trace = await loop.run()
-    assert trace.resolved == (mode == "assist"), (
+    assert trace.resolved, (
         trace.stop_reason,
         loop.feedback,
         [
@@ -29,23 +27,20 @@ async def test_matched_example(tmp_path, mode):
     assert len(loop.llm.requests) == 3
     assert trace.patch_diff and not loop.sandbox._containers
     assert not any(e.event_type == "review_request" for e in trace.events)
-    if mode != "off":
-        assert report(trace)[0] != "replay_incomplete", trace.events[-4:]
-        assert trace.review_usage["calls"] == 0
-    else:
-        assert trace.review_usage is None
+    assert report(trace)[0] != "replay_incomplete", trace.events[-4:]
+    assert trace.review_usage["calls"] == 0
 
 
 async def test_simple_example(tmp_path):
-    loop = solver(tmp_path, "off")
+    loop = solver(tmp_path, "simple")
     trace = await loop.run()
-    assert trace.manifest["policy_revision"] == "v2.5"
+    assert trace.manifest["policy_revision"] == "v2.6"
     assert trace.resolved and trace.check_verdict == "passed"
     assert len(loop.llm.requests) == 3 and not loop.sandbox._containers
     assert not any(e.event_type.startswith(("case_evidence", "review_")) for e in trace.events)
 
 
-def solver(tmp_path, mode="assist", issue=ISSUE, steps=40, policy=None):
+def solver(tmp_path, mode="contextual", issue=ISSUE, steps=40):
     repo = make_committed_repo(
         tmp_path / "parse",
         {
@@ -65,9 +60,8 @@ def solver(tmp_path, mode="assist", issue=ISSUE, steps=40, policy=None):
     return AgentLoop(
         HarnessConfig(
             harness_revision="v2",
-            review={"mode": mode},
+            verification={"mode": mode},
             budget={"max_steps": steps},
-            verification_policy=policy,
         ),
         repo,
         issue,
@@ -93,10 +87,10 @@ async def test_confirmation(tmp_path):
         await loop._cleanup()
 
 
-async def test_proof_only(tmp_path):
+async def test_contextual_proof_before_inference(tmp_path):
     from repopilot.telemetry.reporter import run_facts
 
-    loop = solver(tmp_path, "proof", "Expected behavior\nassert parse(0) == 1")
+    loop = solver(tmp_path, "contextual", "Expected behavior\nassert parse(0) == 1")
     trace = await loop.run()
     assert trace.resolved and trace.review_usage["calls"] == 0
     assert run_facts(trace)["retries"] == 0
@@ -134,7 +128,7 @@ async def test_assist(tmp_path, kind):
     import httpx
 
     from repopilot.llm.client import LLMClient
-    from repopilot.orchestrator.review.replay import report
+    from repopilot.verification.contextual.replay import report
     from tests.llm.test_review import response
 
     script = SCRIPT.replace("result = parse(0)\nassert result", "assert parse(0)")
@@ -186,7 +180,9 @@ async def test_assist(tmp_path, kind):
             },
         )
 
-    cfg = HarnessConfig(harness_revision="v2", review={"mode": "assist"}, budget={"max_steps": 7})
+    cfg = HarnessConfig(
+        harness_revision="v2", verification={"mode": "contextual"}, budget={"max_steps": 7}
+    )
     async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
         client = LLMClient(cfg.model, http_client=http)
 

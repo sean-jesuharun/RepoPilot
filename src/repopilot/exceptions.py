@@ -37,3 +37,7 @@ class ReproductionNotConfirmed(RepoPilotError):
 
 class ModelError(RepoPilotError):
     """Raised when the LLM client encounters an unrecoverable error."""
+
+
+class RunStopped(Exception):
+    """Stop a run with a controlled failure reason."""

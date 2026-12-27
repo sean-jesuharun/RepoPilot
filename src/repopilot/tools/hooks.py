@@ -132,7 +132,7 @@ class PostEditHookRunner:
         self.test_command = test_command
         self.compactor = compactor or OutputCompactor(roots=[sandbox.config.workspace_dir])
         self.scoped = False
-        self.simple_verification = False
+        self.compare_tests = None
         self.base_check = None
         self.full_suite_fallback = full_suite_fallback
         self._test_files: list[str] | None = None
@@ -305,8 +305,8 @@ class PostEditHookRunner:
             targets = " ".join(shlex.quote(t) for t in related)
             command = f"{self.test_command} {targets}".strip()
             if self.scoped:
-                from repopilot.orchestrator.runners import targeted
-                from repopilot.orchestrator.stages import execute_checks
+                from repopilot.verification.common.runners import targeted
+                from repopilot.verification.common.stages import execute_checks
 
                 command = targeted(self.test_command, related)
                 code, out, stages = await execute_checks(self.sandbox, self.container_id, command)
@@ -315,7 +315,7 @@ class PostEditHookRunner:
                 code, out, err = await self.sandbox.exec_as_agent(self.container_id, command)
             ok = code in (0, PYTEST_NO_TESTS_EXIT)
             if self.scoped:
-                from repopilot.orchestrator.verification import classify, compare
+                from repopilot.verification.common.checks import classify
 
                 current = classify(
                     code,
@@ -325,8 +325,8 @@ class PostEditHookRunner:
                     plan=self.base_check.plan if self.base_check else "",
                 )
                 status = (
-                    compare(self.base_check, current, simple=self.simple_verification)
-                    if command == self.test_command and self.base_check
+                    self.compare_tests(self.base_check, current)
+                    if command == self.test_command and self.base_check and self.compare_tests
                     else "comparison_unavailable"
                 )
                 ok = status in ("passed", "known") or (

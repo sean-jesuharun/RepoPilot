@@ -10,7 +10,7 @@ import re
 import shlex
 from dataclasses import dataclass
 
-from repopilot.orchestrator.obligations import _call, _expected_errors
+from repopilot.verification.contextual.requirements import _call, _expected_errors
 
 from .contracts import fingerprint
 

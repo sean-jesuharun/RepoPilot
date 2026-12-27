@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from repopilot.orchestrator.examples import Example
+from repopilot.verification.common.examples import Example
 
 
 @pytest.mark.parametrize(

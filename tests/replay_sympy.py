@@ -14,7 +14,10 @@ from tests._support import ScriptedLLM
 async def test_native_runner_and_correlated_oracle():
     (task,) = load_tasks(Path("tests/fixtures/swebench_lite_sample.jsonl"), ["sympy__sympy-11400"])
     cfg = task_config(
-        HarnessConfig(harness_revision="v2", verification_policy="strict"), task, "full", None
+        HarnessConfig(harness_revision="v2", verification={"mode": "contextual"}),
+        task,
+        "full",
+        None,
     )
     script = """from sympy import Symbol, ccode, sinc, sin, Ne, Piecewise
 x = Symbol('x')

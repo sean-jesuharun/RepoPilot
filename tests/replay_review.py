@@ -7,10 +7,11 @@ from types import SimpleNamespace
 import pytest
 
 from repopilot.models import HarnessConfig
-from repopilot.orchestrator.examples import Example
-from repopilot.orchestrator.review import facts, policy, proofs
-from repopilot.orchestrator.verification import CheckResult, acceptance
 from repopilot.telemetry.storage import digest
+from repopilot.verification.common.checks import CheckResult
+from repopilot.verification.common.examples import Example
+from repopilot.verification.contextual import facts, policy, proofs
+from repopilot.verification.contextual.assessment import acceptance
 
 CASES = {
     "pylint-dev__pylint-5859": ("passed", "passed"),
@@ -65,29 +66,26 @@ def test_local_verdict(task):
     )
     case = Example(args["script"], args["expected_error"], plan.fingerprint)
     assert case.key == example["id"] == verification["case"]
-    for mode in ("proof", "assist"):
-        loop = SimpleNamespace(
-            base_check=base,
-            last_check=check,
-            plan=plan,
-            outcome=SimpleNamespace(base_sha=trace["base_sha"]),
-            issue_text=trace["issue"],
-            config=HarnessConfig(harness_revision="v2", review={"mode": mode}),
-            run_id="offline",
-            candidate=SimpleNamespace(key=check.revision, patch=trace["patch_diff"]),
-            example=case,
-            check_status=verdict,
-        )
-        snap = facts.collect(
-            loop,
-            passed=verification["passed"],
-            symptom=True,
-            evidence=last("case_evidence"),
-            syntax=verification["syntax_errors"],
-            lint=verification["lint"],
-            suite=suite,
-        )
-        assert not proofs.links(loop, snap)
-        assert policy.decide(snap).verdict == verdict
-        if mode == "assist":
-            print(task, trace["total_tokens"], [f.reason for f in snap.findings])
+    loop = SimpleNamespace(
+        base_check=base,
+        last_check=check,
+        plan=plan,
+        outcome=SimpleNamespace(base_sha=trace["base_sha"]),
+        issue_text=trace["issue"],
+        config=HarnessConfig(harness_revision="v2", verification={"mode": "contextual"}),
+        run_id="offline",
+        candidate=SimpleNamespace(key=check.revision, patch=trace["patch_diff"]),
+        example=case,
+        check_status=verdict,
+    )
+    snap = facts.collect(
+        loop,
+        passed=verification["passed"],
+        symptom=True,
+        evidence=last("case_evidence"),
+        syntax=verification["syntax_errors"],
+        lint=verification["lint"],
+        suite=suite,
+    )
+    assert not proofs.links(loop, snap)
+    assert policy.decide(snap).verdict == verdict

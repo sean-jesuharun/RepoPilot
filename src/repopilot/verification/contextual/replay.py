@@ -59,7 +59,7 @@ def replay(record, *, shadow_response=None):
             if not packet:
                 return None
             answer = parse(raw, packet)
-        if snap.identity.policy == "v2.4" and data["proven"] and answer is not None:
+        if snap.identity.policy in ("v2.4", "v2.6") and data["proven"] and answer is not None:
             from .roundtrip import match
 
             chain = match(snap)

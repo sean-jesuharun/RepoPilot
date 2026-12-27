@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from repopilot.models import HarnessConfig
-from repopilot.orchestrator.obligations import assess, circular_checks, visible_cases
-from repopilot.orchestrator.verification import classify
+from repopilot.verification.common.checks import classify
+from repopilot.verification.contextual.requirements import assess, circular_checks, visible_cases
 
 
 def test_literal_data_only():

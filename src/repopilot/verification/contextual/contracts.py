@@ -21,7 +21,7 @@ class Record(BaseModel):
 
 class Identity(Record):
     version: Literal[1] = 1
-    policy: Literal["v2.3", "v2.4"] = "v2.4"
+    policy: Literal["v2.3", "v2.4", "v2.6"] = "v2.6"
     attempt: str
     base: str
     image: str

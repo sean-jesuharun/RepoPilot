@@ -2,7 +2,7 @@ import pytest
 
 from repopilot.exceptions import SandboxError
 from repopilot.models import SandboxConfig
-from repopilot.orchestrator.runners import resolve, targeted
+from repopilot.verification.common.runners import resolve, targeted
 
 
 class Probe:

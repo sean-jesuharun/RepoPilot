@@ -4,7 +4,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from repopilot.exceptions import SandboxError
-from repopilot.orchestrator.candidates import Candidate, apply, freeze, verify_clean
+from repopilot.verification.common.candidates import Candidate, apply, freeze
+from repopilot.verification.engine import verify_clean
 
 
 @pytest.fixture
@@ -49,7 +50,7 @@ async def test_empty(task):
 async def test_replica_fault_preserves_safe_only(corrupt):
     from repopilot.models import HarnessConfig
     from repopilot.orchestrator.agent_loop import AgentLoop
-    from repopilot.orchestrator.candidates import IntegrityError
+    from repopilot.verification.common.candidates import IntegrityError
     from tests._support import ScriptedLLM
 
     loop = AgentLoop(HarnessConfig(harness_revision="v2"), None, "issue", llm=ScriptedLLM([]))
@@ -76,12 +77,14 @@ async def test_replica_fault_preserves_safe_only(corrupt):
     ],
 )
 async def test_bounded_recovery(reason, base_exit, expected, monkeypatch):
-    from repopilot.orchestrator import candidates
-    from repopilot.orchestrator.examples import Example
-    from repopilot.orchestrator.verification import classify
+    from repopilot.verification import engine
+    from repopilot.verification.common.checks import classify
+    from repopilot.verification.common.examples import Example
 
     loop = Mock(recoveries=0, runtime_replaced=False)
-    loop.config.simple_verification = False
+    from repopilot.verification.contextual.assessment import compare
+
+    loop.verifier.compare = compare
     loop.outcome.base_sha = "sha"
     loop.plan.fingerprint = "old"
     loop.candidate = Candidate("patch", ("x",), "old")
@@ -102,12 +105,12 @@ async def test_bounded_recovery(reason, base_exit, expected, monkeypatch):
         agent.check_status = "passed"
         return True, "passed", ""
 
-    monkeypatch.setattr(candidates, "verify_clean", retry)
-    await candidates.recover_verification(loop, reason)
+    monkeypatch.setattr(engine, "verify_clean", retry)
+    await engine.recover_verification(loop, reason)
     assert loop.check_status == expected and loop.candidate.patch == "patch"
     if reason == "runtime_drift":
         assert loop.candidate.plan == loop.example.plan == loop.base_check.plan == "new"
-    assert not (await candidates.recover_verification(loop, reason))[0]
+    assert not (await engine.recover_verification(loop, reason))[0]
     assert loop.recoveries == 1
     fresh._cleanup.assert_awaited_once()
 

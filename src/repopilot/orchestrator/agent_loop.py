@@ -45,6 +45,7 @@ from repopilot.exceptions import (
     SandboxError,
     StagnationDetected,
 )
+from repopilot.exceptions import RunStopped as _RunStopped
 from repopilot.llm.client import LLMClient
 from repopilot.models import (
     AgentState,
@@ -74,6 +75,7 @@ from repopilot.telemetry.reporter import ReportGenerator
 from repopilot.telemetry.tracer import ExecutionTracer
 from repopilot.tools.hooks import PostEditHookRunner, format_hook_feedback
 from repopilot.tools.router import ToolRouter
+from repopilot.verification.engine import Result, build_verifier
 
 S = AgentState
 DEFAULT_KEEP_TOOL_RESULTS = 10
@@ -167,10 +169,6 @@ class RunOutcome:
     steps_used: int = 0
 
 
-class _RunStopped(Exception):
-    """Internal: the run ends now with FAILED (reason in args[0])."""
-
-
 class AgentLoop:
     """Main agent loop that drives the LLM through the FSM."""
 
@@ -246,7 +244,7 @@ class AgentLoop:
         self.check_status = "unknown"
         self.replay = False
         self.pending = None
-        from repopilot.orchestrator.candidates import Checkpoints
+        from repopilot.verification.common.candidates import Checkpoints
 
         self.checkpoints = Checkpoints()
         self.recoveries = 0
@@ -265,13 +263,8 @@ class AgentLoop:
         from repopilot.orchestrator.progress import Progress
 
         self.progress = Progress(issue_text)
-        self.review = None
-        self.failed_verifications = set()
-        self.test_comparison = {}
-        if config.review.mode != "off":
-            from .review.controller import Controller
+        self.verifier = build_verifier(config) if config.v2 else None
 
-            self.review = Controller(config.review.mode)
         self.observations = []
         self.cut_history = False
         if config.v2:
@@ -397,7 +390,7 @@ class AgentLoop:
             self.preexisting = await self._snapshot("after_setup")
         await self._discover_environment()
         if self.config.v2:
-            from repopilot.orchestrator.runners import resolve
+            from repopilot.verification.common.runners import resolve
 
             self.plan = await resolve(
                 self.sandbox,
@@ -422,7 +415,7 @@ class AgentLoop:
             found = await self.governance.discover_protected_paths_in_container(self.sandbox, cid)
             if self.config.v2:
                 if self.pending:
-                    from repopilot.orchestrator.candidates import apply
+                    from repopilot.verification.common.candidates import apply
 
                     await apply(self, self.pending)
                 await self.sandbox.seal(cid)
@@ -467,7 +460,8 @@ class AgentLoop:
         )
         self.router.strict = self.config.v2
         self.hooks.scoped = self.config.v2
-        self.hooks.simple_verification = self.config.simple_verification
+        if self.verifier:
+            self.hooks.compare_tests = self.verifier.compare
         self.baseline = await self._run_suite()
         if self.config.v2 and self.baseline.timed_out:
             self.baseline_retries += 1
@@ -483,7 +477,7 @@ class AgentLoop:
             },
         )
         if self.config.v2:
-            from repopilot.orchestrator.verification import classify
+            from repopilot.verification.common.checks import classify
 
             self.base_check = classify(
                 self.baseline.exit_code,
@@ -511,8 +505,7 @@ class AgentLoop:
                     "setup_blocked: " + self.base_check.status + " " + self.baseline.output[-500:]
                 )
             self.hooks.base_check = self.base_check
-            if self.review:
-                await self.review.initialize(self)
+            await self.verifier.initialize(self)
             self.preexisting = await self._snapshot("after_baseline")
         self._transition(S.EXPLORE, "sandbox ready")
 
@@ -520,7 +513,7 @@ class AgentLoop:
         paths = await self.governance.list_changed_files(
             self.sandbox, self.container_id, self.outcome.base_sha
         )
-        from repopilot.orchestrator.candidates import contents
+        from repopilot.verification.common.candidates import contents
 
         hashes = await contents(self.sandbox, self.container_id, paths)
         previous = self.preexisting_hashes
@@ -616,8 +609,8 @@ class AgentLoop:
         assert self.router is not None
         if self.config.v2:
             from repopilot.context.notes import INTERPRETATION, RETRIEVE
-            from repopilot.orchestrator.examples import CHECK, EXAMPLE
             from repopilot.orchestrator.progress import RESUME, RETURN
+            from repopilot.verification.common.examples import CHECK, EXAMPLE
 
             if self.fsm.current_state not in (S.EXPLORE, S.REPRODUCE, S.PATCH):
                 return []
@@ -654,7 +647,7 @@ class AgentLoop:
                     }
                 )
                 if self.replacements < 2:
-                    if self.review and self.review.repair:
+                    if self.verifier.repair:
                         return [replacement]
                     tools.append(replacement)
                 return [*tools, CHECK, TRANSITION_TOOLS[SIGNAL_PATCH_COMPLETE]]
@@ -708,15 +701,8 @@ class AgentLoop:
                 sections.append("Edited paths: " + ", ".join(sorted(self.intent))[:800])
             if self.feedback:
                 sections.append("Previous clean verification: " + self.feedback[-1300:])
-            if self.review and self.review.repair:
-                sections.append(
-                    "Use replace_example once. Preserve the entire script below and its exact "
-                    "expected_error. Append one direct assert operation(input) == literal "
-                    "per missing case using an independent expected value. Missing inputs "
-                    + repr(self.review.missing)
-                    + "\n"
-                    + self.review.repair.script
-                )
+            if instruction := self.verifier.repair_instruction():
+                sections.append(instruction)
         if (
             include_map
             and self.repo_map
@@ -937,16 +923,8 @@ class AgentLoop:
 
         calls = message.tool_calls or []
         self.history.append(message.model_copy(update={"role": MessageRole.ASSISTANT}))
-        if self.review and self.review.repair:
-            from .review.proofs import strengthened
-
-            if (
-                not calls
-                or len(calls) != 1
-                or calls[0].tool_name != "replace_example"
-                or not strengthened(self.review.repair, calls[0].arguments, self.review.missing)
-            ):
-                raise _RunStopped("verification_inconclusive: invalid evidence repair")
+        if self.verifier:
+            self.verifier.validate_calls(calls)
         if not calls:
             self._idle_steps += 1
             self.history.append(
@@ -1064,10 +1042,10 @@ class AgentLoop:
                     self._observe(call, state, correlation_id=cid)
 
     async def _example_call(self, call):
-        from repopilot.orchestrator.examples import Example
+        from repopilot.verification.common.examples import Example
 
         if call.tool_name == "replace_example":
-            repairing = bool(self.review and self.review.repair)
+            repairing = bool(self.verifier.repair)
             self.replacements += 1
             self.tracer.record_event(
                 "case_return",
@@ -1137,7 +1115,7 @@ class AgentLoop:
                     self._transition(S.PATCH, "confirmed on independent base")
         self.tracer.record_tool_result(cid, call.tool_name, ok, output)
         if call.tool_name == "replace_example" and repairing:
-            self.review.repair = None
+            self.verifier.repair = None
             if not ok or not self.example:
                 self.check_status = "inconclusive"
                 raise _RunStopped("verification_inconclusive: unconfirmed replacement")
@@ -1173,7 +1151,7 @@ class AgentLoop:
                 }
             )
         if self.config.v2 and result.success and result.metadata.get("changed_paths"):
-            from repopilot.orchestrator.candidates import freeze
+            from repopilot.verification.common.candidates import freeze
 
             for path in result.metadata["changed_paths"]:
                 self.intent[path] = result.metadata["correlation_id"]
@@ -1277,7 +1255,7 @@ class AgentLoop:
         assert self.container_id is not None
         stages = ()
         if self.config.v2:
-            from repopilot.orchestrator.stages import execute_checks
+            from repopilot.verification.common.stages import execute_checks
 
             code, output, stages = await execute_checks(
                 self.sandbox, self.container_id, self.outcome.test_command
@@ -1300,43 +1278,6 @@ class AgentLoop:
         """Whether a suite run passes compared with the baseline; also its new failures."""
         baseline = self.baseline.failing if self.baseline else set()
         new = run.failing - baseline
-        if self.config.v2:
-            from repopilot.orchestrator.verification import acceptance, classify, simple_acceptance
-
-            current = classify(
-                run.exit_code,
-                run.output,
-                stages=run.stages,
-                scope=self.plan.command,
-                plan=self.plan.fingerprint,
-                revision=self.revision,
-                duration_ms=run.duration_ms,
-            )
-            self.last_check = current
-            if self.config.simple_verification:
-                self.check_status, details = simple_acceptance(
-                    self.base_check, current, self.config
-                )
-                self.test_comparison = details
-            else:
-                self.check_status, details = acceptance(
-                    self.base_check, current, self.config, self.outcome.base_sha, self.issue_text
-                )
-            self.tracer.record_event(
-                "acceptance",
-                state=S.VERIFY,
-                data={**details, "case": self.example.key, "candidate": self.candidate.key},
-            )
-            self.tracer.record_event(
-                "check",
-                state=S.VERIFY,
-                data={
-                    "status": self.check_status,
-                    "result": current.model_dump(mode="json"),
-                    "plan": self.plan.fingerprint,
-                },
-            )
-            return self.check_status in ("passed", "known"), new
         if run.timed_out:
             return False, new
         if run.exit_code in (0, PYTEST_NO_TESTS_EXIT):
@@ -1355,31 +1296,8 @@ class AgentLoop:
             (passed, feedback for the model, raw failure output for the error hash).
         """
         assert self.container_id is not None
-        if self.config.v2:
-            from repopilot.orchestrator.candidates import (
-                IntegrityError,
-                RuntimeDrift,
-                recover_verification,
-                verify_clean,
-            )
-
-            try:
-                try:
-                    result = await verify_clean(self, context)
-                except RuntimeDrift:
-                    self.check_status = "runtime_drift"
-                if self.check_status in ("setup", "timeout", "runtime_drift"):
-                    result = await recover_verification(self, self.check_status)
-                self.feedback = result[1]
-                return result
-            except IntegrityError:
-                self.check_status = "integrity_failure"
-                self.candidate = None
-                self.tracer.checkpoint("")
-                raise
-            except (SandboxError, _RunStopped):
-                self.check_status = "infrastructure_failure"
-                raise
+        if self.verifier:
+            return await self.verifier.check(self, context)
         parts: list[str] = []
         raw_failures: list[str] = []
         passed = True
@@ -1427,35 +1345,30 @@ class AgentLoop:
 
     async def _run_verification(self, call: ToolCall) -> None:
         """VERIFY: pass -> COMPLETE; fail -> PATCH (retry) or FAILED."""
-        if self.review and self.review.duplicate(self):
-            raise _RunStopped("verification_duplicate: unchanged evidence")
-        if self.config.simple_verification and self.candidate and self.example:
-            identity = (self.candidate, self.example.key)
-            if identity in self.failed_verifications:
-                self.check_status = "inconclusive"
-                raise _RunStopped("verification_duplicate: unchanged patch and example")
-        passed, feedback, raw = await self.verify()
-        if passed:
+        if self.verifier:
+            result = await self.verifier.run(self)
+        else:
+            passed, feedback, raw = await self.verify()
+            result = Result("complete" if passed else "retry", feedback, raw)
+        if result.action == "complete":
             self.outcome.verified = True
-            self.history.append(self._tool_message(call, True, f"Verification passed.\n{feedback}"))
+            self.history.append(
+                self._tool_message(call, True, f"Verification passed.\n{result.feedback}")
+            )
             self._transition(S.COMPLETE, "verification passed")
             return
-        self.history.append(self._tool_message(call, False, feedback, "Verification failed."))
-        if self.review and self.review.repair:
+        self.history.append(
+            self._tool_message(call, False, result.feedback, "Verification failed.")
+        )
+        if result.action == "repair":
             self.budget.consume_retry()
             self._transition(S.PATCH, "strengthen independent evidence")
             return
-        if self.review and self.review.review_reason:
-            raise _RunStopped("verification_review_required: " + self.review.review_reason)
-        if self.config.v2 and (
-            self.runtime_replaced
-            or self.check_status in ("setup", "timeout", "inconclusive", "unsupported_runner")
-        ):
-            raise _RunStopped("verification_" + self.check_status)
+        if result.action == "stop":
+            raise _RunStopped(result.reason)
         if not self.features.enable_retry_loop:
             raise _RunStopped("verification_failed")
-        if self.config.simple_verification and self.candidate and self.example:
-            self.failed_verifications.add((self.candidate, self.example.key))
+        raw = result.raw
         if self.features.enable_stagnation_detector:
             self.stagnation.record_error(self.compactor.compute_error_hash(raw))
         self.budget.consume_retry()
@@ -1525,8 +1438,7 @@ class AgentLoop:
                 )
                 self.candidate = self.checkpoints.best
                 self.check_status = self.checkpoints.verdict
-            if self.review:
-                self.review.export(self)
+            self.verifier.export(self)
             self.outcome.patch_diff = self.candidate.patch if self.candidate else ""
             return
         assert self.container_id is not None

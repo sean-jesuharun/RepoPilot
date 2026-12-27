@@ -1,5 +1,7 @@
 # Opt-in ChatGPT subscription inference. Never set an API key in this file.
 harness_revision: v2
+verification:
+  mode: simple
 model:
   provider: codex_cli
   model_name: gpt-6.3-astra

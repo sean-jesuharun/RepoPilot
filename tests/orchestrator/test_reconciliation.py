@@ -2,8 +2,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from repopilot.orchestrator import verification as v
-from repopilot.orchestrator.stages import execute_checks
+from repopilot.verification.common import checks as v
+from repopilot.verification.common.stages import execute_checks
 
 
 @pytest.mark.parametrize(

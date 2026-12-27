@@ -2,8 +2,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from repopilot.orchestrator.review.policy import decide
-from repopilot.orchestrator.review.proofs import (
+from repopilot.verification.contextual.policy import decide
+from repopilot.verification.contextual.proofs import (
     assertions,
     diagnostic,
     inventory,
@@ -61,7 +61,7 @@ def test_transcript():
     assert not links(loop, snapshot(loop, inventory={NODE: "absent"}, lint={"x": False}))
     loop.issue_text += "\nassert parse(0) == 2"
     assert not links(loop, snap)
-    for kw in (dict(mode="proof"), dict(required_tests=(NODE,))):
+    for kw in (dict(mode="simple"), dict(required_tests=(NODE,))):
         loop = make_loop(ISSUE, **kw)
         loop.example.script = SCRIPT
         assert not links(loop, snapshot(loop, inventory={NODE: "absent"}))

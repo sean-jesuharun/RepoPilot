@@ -25,8 +25,8 @@ async def test_preflight(sample_repo):
 
 async def test_reviewed_moves(sample_repo):
     from repopilot.models import AgentState, ToolCall
-    from repopilot.orchestrator.candidates import freeze
     from repopilot.telemetry.storage import digest
+    from repopilot.verification.common.candidates import freeze
 
     loop = AgentLoop(HarnessConfig(harness_revision="v2"), sample_repo, ISSUE, llm=ScriptedLLM([]))
     try:
@@ -229,7 +229,9 @@ async def test_visible_requirements(sample_repo, partial, reverse):
         [[("run_example", case)], edit(ORIGINAL, fix), [("signal_patch_complete", {})]]
     )
     loop = AgentLoop(
-        HarnessConfig(harness_revision="v2", verification_policy="strict", budget={"max_steps": 3}),
+        HarnessConfig(
+            harness_revision="v2", verification={"mode": "contextual"}, budget={"max_steps": 3}
+        ),
         sample_repo,
         issue,
         llm=model,
@@ -284,7 +286,7 @@ async def test_reviewed_unrelated_failure(sample_repo):
                 justification="Unrelated calendar defect confirmed independently",
             )
         },
-        verification_policy="strict",
+        verification={"mode": "contextual"},
     )
     model = ScriptedLLM([[EXAMPLE], edit(ORIGINAL, FIX), [("signal_patch_complete", {})]])
     loop = AgentLoop(config, sample_repo, ISSUE, llm=model)

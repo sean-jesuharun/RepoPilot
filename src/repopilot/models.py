@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_serializer
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_serializer, model_validator
 
 
 # --- FSM States ---
@@ -124,9 +124,14 @@ class ReviewedFailure(BaseModel):
     base: str = Field(min_length=1)
 
 
-class ReviewConfig(BaseModel):
+class SimpleVerification(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    mode: Literal["off", "proof", "shadow", "assist"] = "off"
+    mode: Literal["simple"] = "simple"
+
+
+class ContextualVerification(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    mode: Literal["contextual"] = "contextual"
     timeout_seconds: int = Field(default=60, ge=1, le=60)
     max_tokens: int = Field(default=20000, ge=1024, le=20000)
     output_tokens: int = Field(default=1024, ge=128, le=1024)
@@ -135,6 +140,7 @@ class ReviewConfig(BaseModel):
 class HarnessConfig(BaseModel):
     """Top-level configuration for a RepoPilot run."""
 
+    model_config = ConfigDict(hide_input_in_errors=True)
     _command_pins: frozenset[str] = PrivateAttr(default=frozenset())
 
     def model_post_init(self, context: Any) -> None:
@@ -144,32 +150,39 @@ class HarnessConfig(BaseModel):
         return name in self._command_pins
 
     harness_revision: Literal["legacy", "v2"] = "legacy"
-    verification_policy: Literal["simple", "strict"] | None = None
-    review: ReviewConfig = Field(default_factory=ReviewConfig)
+    verification: SimpleVerification | ContextualVerification = Field(
+        default_factory=SimpleVerification, discriminator="mode"
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_retired_switches(cls, data):
+        if isinstance(data, dict) and {
+            "review",
+            "verification_policy",
+            "verification_mode",
+        }.intersection(data):
+            raise ValueError(
+                "Replace review and verification_policy with verification.mode "
+                "(simple or contextual). Use the v2.5 tag for strict, proof or shadow."
+            )
+        return data
 
     @model_serializer(mode="wrap")
     def serialize_config(self, handler):
         data = handler(self)
-        if self.verification_policy is None:
-            data.pop("verification_policy", None)
-        if self.review.mode == "off":
-            data.pop("review", None)
+        if not self.v2:
+            data.pop("verification", None)
         return data
 
     @property
     def v2(self) -> bool:
         return self.harness_revision == "v2"
 
-    @property
-    def simple_verification(self) -> bool:
-        return self.v2 and self.review.mode == "off" and self.verification_policy != "strict"
-
     def validate_revision(self, profile: str) -> None:
-        if self.verification_policy and not self.v2:
-            raise ValueError("Verification policy requires v2")
-        if self.verification_policy == "simple" and self.review.mode != "off":
-            raise ValueError("Simple verification requires review off")
-        if self.review.mode != "off" and (not self.v2 or profile != "full"):
+        if not self.v2 and "verification" in self.model_fields_set:
+            raise ValueError("Verification configuration requires v2")
+        if self.verification.mode == "contextual" and (not self.v2 or profile != "full"):
             raise ValueError("Contextual verification requires v2 and explicit full profile")
         if self.v2 and (profile not in ("full", "custom") or self.features != FeatureFlags()):
             raise ValueError("v2 requires the full profile and all capabilities")
@@ -334,8 +347,14 @@ class ExecutionTrace(BaseModel):
     check_verdict: str = "unknown"
 
     @property
+    def contextual_verification(self) -> bool:
+        return self.manifest.get("verification_mode") == "contextual" or self.manifest.get(
+            "policy_revision"
+        ) in ("v2.3", "v2.4")
+
+    @property
     def review_usage(self):
-        if self.manifest.get("policy_revision") not in ("v2.3", "v2.4"):
+        if not self.contextual_verification:
             return None
         calls = [e for e in self.events if e.event_type == "llm_call"]
         reviews = [e for e in calls if e.data.get("role") == "reviewer"]

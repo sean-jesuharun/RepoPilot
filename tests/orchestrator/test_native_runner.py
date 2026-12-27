@@ -2,7 +2,8 @@
 
 import pytest
 
-from repopilot.orchestrator.verification import classify, compare
+from repopilot.verification.common.checks import classify
+from repopilot.verification.contextual.assessment import compare
 
 SCOPE = (
     "PYTHONWARNINGS='ignore::UserWarning,ignore::SyntaxWarning' "

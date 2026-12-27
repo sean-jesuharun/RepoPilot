@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from repopilot.orchestrator.candidates import IntegrityError
-from repopilot.orchestrator.review import packet, proofs, reviewer
-from repopilot.orchestrator.review.controller import Controller
-from repopilot.orchestrator.review.policy import decide
+from repopilot.verification.common.candidates import IntegrityError
+from repopilot.verification.contextual import packet, proofs, reviewer
+from repopilot.verification.contextual.controller import Controller
+from repopilot.verification.contextual.policy import decide
 from tests.llm.test_review import response, setup
 from tests.orchestrator.test_contextual_review import NAME, red, snapshot
 
@@ -103,7 +103,7 @@ async def test_stale_and_concurrent(monkeypatch):
         loop, _ = setup()
         loop.replacements = 0
         loop.run_id = tag
-        c = Controller("assist")
+        c = Controller()
         decision = await c.resolve(loop, snapshot(loop, ["parse(0)"]), "patch_complete")
         assert decision.action == "strengthen_example"
         loop.candidate.key = "b"
@@ -122,27 +122,19 @@ async def test_stale_and_concurrent(monkeypatch):
         await run("late")
 
 
-@pytest.mark.parametrize(
-    "mode,context",
-    [
-        ("assist", "post_stop"),
-        ("assist", "retry_clean"),
-        ("shadow", "patch_complete"),
-        ("proof", "patch_complete"),
-    ],
-)
-async def test_no_dispatch(monkeypatch, mode, context):
-    loop, _ = setup(mode=mode)
+@pytest.mark.parametrize("context", ["post_stop", "retry_clean"])
+async def test_no_dispatch(monkeypatch, context):
+    loop, _ = setup()
     ask = AsyncMock()
     monkeypatch.setattr(reviewer, "ask", ask)
-    c = Controller(mode)
+    c = Controller()
     assert (await c.resolve(loop, snapshot(loop, ["parse(0)"]), context)).action == "original"
     ask.assert_not_called()
 
 
 async def test_confirm_failure(monkeypatch):
     loop, _ = setup()
-    c = Controller("assist")
+    c = Controller()
     monkeypatch.setattr(proofs, "links", lambda *_: ("f0",))
     confirm = AsyncMock(return_value=False)
     monkeypatch.setattr(proofs, "confirm", confirm)
@@ -157,7 +149,7 @@ async def test_confirm_failure(monkeypatch):
 async def test_sensitive_proof(monkeypatch):
     loop, _ = setup()
     loop.issue_text += " [redacted]"
-    c = Controller("assist")
+    c = Controller()
     calls = Mock()
     monkeypatch.setattr(proofs, "links", calls)
     assert (
@@ -173,7 +165,7 @@ async def test_export():
     loop.outcome.verified = True
     loop._fail = Mock()
     loop.fsm = Mock()
-    c = Controller("assist")
+    c = Controller()
     assert (
         await c.resolve(loop, snapshot(loop, passed=True), "patch_complete")
     ).action == "complete"

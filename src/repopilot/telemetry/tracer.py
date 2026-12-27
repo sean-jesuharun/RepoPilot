@@ -272,9 +272,7 @@ class ExecutionTracer:
         self.record_event(
             EVENT_LLM_CALL,
             state=state,
-            data={"role": "solver"}
-            if self._trace.manifest.get("policy_revision") in ("v2.3", "v2.4")
-            else None,
+            data={"role": "solver"} if self._trace.contextual_verification else None,
             tokens_prompt=tokens_prompt,
             tokens_completion=tokens_completion,
             duration_ms=duration_ms,

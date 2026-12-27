@@ -5,7 +5,7 @@ from collections import Counter
 
 from pydantic import BaseModel, ConfigDict
 
-from repopilot.orchestrator.stages import commands, reconcile
+from repopilot.verification.common.stages import commands, reconcile
 
 _DETAIL = re.compile(r"(?m)^[ \t]*(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)(?:[ \t]+(.*))?$")
 _UNIT_ROW = re.compile(
@@ -137,7 +137,7 @@ def classify(
         )
     ]
     if "tests finished:" in output:
-        from repopilot.orchestrator.native import sympy
+        from repopilot.verification.common.native import sympy
 
         if (
             units
@@ -259,24 +259,20 @@ def classify(
     return result("failures", count, sorted(failures))
 
 
-def compare(base: CheckResult, current: CheckResult, *, simple=False) -> str:
+def stage_problem(base: CheckResult, current: CheckResult, compare) -> str | None:
     if current.status not in ("passed", "failures"):
         return current.status
     if base.runner != current.runner or len(base.stages) != len(current.stages):
         return "inconclusive"
     for before, after in zip(base.stages, current.stages, strict=True):
-        verdict = compare(before, after, simple=simple)
+        verdict = compare(before, after)
         if verdict not in ("known", "passed"):
             return verdict
-    if (
-        not simple
-        and (base.scope, base.plan) == (current.scope, current.plan)
-        and base.status == "failures"
-    ):
-        previous = dict(base.failures)
-        if any(name in previous and previous[name] != reason for name, reason in current.failures):
-            return "regression"
-    if (
+    return None
+
+
+def coverage_changed(base: CheckResult, current: CheckResult) -> bool:
+    return (
         base.status not in ("passed", "failures")
         or (base.scope, base.plan) != (current.scope, current.plan)
         or current.deselected != base.deselected
@@ -285,105 +281,4 @@ def compare(base: CheckResult, current: CheckResult, *, simple=False) -> str:
         or current.skipped > base.skipped
         or not set(base.executed_ids).issubset(current.executed_ids)
         or (base.collected is not None and (current.collected or 0) < base.collected)
-    ):
-        return "inconclusive"
-    if simple:
-        # Only comparable, identified test runs can establish a local pass.
-        for run in (base, current):
-            if (
-                not run.executed
-                or run.errors
-                or run.xpassed_ids
-                or len(set(run.executed_ids)) != run.executed
-                or len(set(run.skipped_ids)) != run.skipped
-                or not set(dict(run.failures)).issubset(run.executed_ids)
-            ):
-                return "inconclusive"
-        if set(current.failures) - set(base.failures):
-            return "regression"
-        return "known" if current.failures else "passed"
-    # A legitimate edit may move the same failing operation down a few lines.
-    # Keep original coordinates for diagnostics and compare project files.
-    previous_frames = tuple(f.rsplit(":", 1)[0] for f in base.frames)
-    new_frames = tuple(f.rsplit(":", 1)[0] for f in current.frames)
-    if current.failures and set(current.frame_functions) - set(base.frame_functions):
-        return "regression"
-    if (
-        current.failures
-        and current.failures == base.failures
-        and current.frame_functions != base.frame_functions
-    ):
-        return "inconclusive"
-    if current.failures and previous_frames != new_frames:
-        if set(new_frames) - set(previous_frames):
-            return "regression"
-        if current.failures == base.failures:
-            return "inconclusive"
-    if set(current.failures) - set(base.failures):
-        return "regression"
-    if current.errors or not current.executed:
-        return "inconclusive"
-    return "known" if current.failures else "passed"
-
-
-def simple_acceptance(base, current, config):
-    """A local pass says only that the selected checks did not get worse."""
-    verdict = compare(base, current, simple=True)
-    required = set(config.required_tests).union(config.case_tests.values())
-    missing = required.difference(current.executed_ids)
-    failed = required.intersection(dict(current.failures))
-    changed = set(current.failures) - set(base.failures)
-    remaining = set(current.failures) & set(base.failures)
-    if verdict in ("known", "passed"):
-        if failed:
-            verdict = "regression"
-        elif missing:
-            verdict = "inconclusive"
-    return verdict, dict(
-        status=verdict,
-        required=sorted(required),
-        missing=sorted(missing),
-        required_failed=sorted(failed),
-        new_failures=sorted(name for name, _ in changed),
-        existing_failures=sorted(name for name, _ in remaining),
-    )
-
-
-def acceptance(base, current, config, revision, issue):
-    """Require positive, scoped evidence. Only the operator can waive unrelated failures."""
-    verdict = compare(base, current)
-    required = set(config.required_tests)
-    required.update(config.case_tests.values())
-    required.update(name for name in base.executed_ids if name in issue)
-    # A fully qualified pytest node named in the issue is an obligation even when
-    # the configured scope accidentally omitted it from both executions.
-    required.update(re.findall(r"(?<![\w./])([\w./-]+\.py(?:::\w+)+(?:\[[^\]\n]+\])?)", issue))
-    failed = dict(current.failures)
-    missing = required.difference(set(current.executed_ids) - set(current.xpassed_ids))
-    affected = required.intersection(failed)
-    waived = {}
-    for name, reason in current.failures:
-        exception = config.unrelated_failures.get(name)
-        if (
-            exception
-            and exception.base == revision
-            and exception.signature == reason
-            and name not in required
-            and name not in issue
-            and (name, reason) in base.failures
-            and name in current.executed_ids
-        ):
-            waived[name] = exception.justification
-    unresolved = sorted(set(failed) - waived.keys())
-    if verdict in {"known", "passed"}:
-        if affected:
-            verdict = "regression"
-        elif missing or unresolved:
-            verdict = "inconclusive"
-    return verdict, dict(
-        required=sorted(required),
-        missing=sorted(missing),
-        unresolved=unresolved,
-        waived=waived,
-        status=verdict,
     )

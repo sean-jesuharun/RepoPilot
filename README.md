@@ -28,7 +28,39 @@ python -m repopilot benchmark --tasks benchmarks/tasks/django_11099.jsonl --conf
 Remove `--dry-run` for live inference. See [setup, budgets and trace verification](CODEX_CLI.md)
 before starting a campaign.
 
+## Verification in v2.6
+
+Start from [configs/v2.yaml](configs/v2.yaml) or [configs/codex.yaml](configs/codex.yaml)
+and use `--profile full`. Select the mode before starting a run.
+
+```yaml
+harness_revision: v2
+verification:
+  mode: simple
+```
+
+- **simple** is the v2 default. It checks the patch in a clean environment and
+  compares the selected tests against the baseline. Identical pre-existing failures
+  can pass with warnings unless a required test fails. No reviewer is called.
+- **contextual** adds issue-specific evidence checks and can call a reviewer.
+  Change only `mode` to `contextual` and explicitly pass `--profile full`.
+  Optional reviewer limits under `verification` are `timeout_seconds` (60),
+  `max_tokens` (20000) and `output_tokens` (1024). These defaults are also the maxima.
+
+Both modes retain patch integrity checks. A local pass applies to the checks
+that ran. SWE-bench grades the patch separately.
+
+For old configs, replace `verification_policy: simple` with the section above.
+For assisted review, remove `review` and `verification_policy`, select
+`contextual` and move any reviewer limits under `verification`. Top-level
+`verification_mode` is also rejected. Use a separate checkout of
+`repopilot-v2.5` for historical strict, proof or shadow runs. Leave archived
+configs and traces unchanged. To check saved contextual decisions offline, run
+`python -m repopilot.verification.contextual.replay <trace.json>`.
+
 ## Design documents
+
+- [v2.6 cleanup plan](V2_6_ARCHITECTURAL_CLEANUP_PLAN.md) and [validation](V2_6_ARCHITECTURAL_CLEANUP_VALIDATION.md)
 
 - [Full profile v2.2 verification and audit fixes](FULL_PROFILE_V2_2_VALIDATION.md)
 - `IMPLEMENTATION_PLAN.md`: module-by-module build plan.

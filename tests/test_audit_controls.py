@@ -9,11 +9,12 @@ import pytest
 
 from repopilot.benchmark import AblationRunner, apply_harness_report
 from repopilot.models import AgentState, HarnessConfig, SandboxConfig
-from repopilot.orchestrator import candidates
 from repopilot.orchestrator.agent_loop import AgentLoop
 from repopilot.sandbox.docker_env import SandboxManager
 from repopilot.telemetry.storage import digest
 from repopilot.tools.hooks import PostEditHookRunner
+from repopilot.verification import engine
+from repopilot.verification.common import candidates
 from tests._support import ScriptedLLM
 
 
@@ -66,8 +67,8 @@ async def test_required_lint_unavailable(monkeypatch, required, expected):
     monkeypatch.setattr(PostEditHookRunner, "run_lint_check", missing)
     agent.last_check = SimpleNamespace(executed=1)
     agent.check_status = "passed"
-    monkeypatch.setattr(agent, "_suite_ok", lambda run: (True, set()))
-    assert (await candidates.verify_clean(agent, "audit"))[0] == expected
+    monkeypatch.setattr(agent.verifier, "suite", lambda loop, run: (True, {}))
+    assert (await engine.verify_clean(agent, "audit"))[0] == expected
     assert agent.check_status == ("passed" if expected else "inconclusive")
     assert missing.await_count == int(required)
     clone._cleanup.assert_awaited_once()

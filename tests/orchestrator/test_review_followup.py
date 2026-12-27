@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from repopilot.orchestrator.review import packet, proofs, replay, reviewer, roundtrip
-from repopilot.orchestrator.review.controller import Controller
+from repopilot.verification.contextual import packet, proofs, replay, reviewer, roundtrip
+from repopilot.verification.contextual.controller import Controller
 from tests.llm.test_review import response, setup
 from tests.orchestrator.test_contextual_review import NAME, red, snapshot
 
@@ -73,7 +73,7 @@ async def test_validator(monkeypatch, confirmed):
     reply(monkeypatch)
     mock = AsyncMock(return_value=confirmed)
     monkeypatch.setattr(proofs, "confirm", mock)
-    c = Controller("assist")
+    c = Controller()
     d = await c.resolve(loop, snap, "patch_complete")
     assert (d.action == "complete") == confirmed
     assert len(d.proven) == (2 if confirmed else 0)
@@ -149,7 +149,7 @@ async def test_repeated_reference(monkeypatch):
     assert files[key] == "file_absent_collection_unknown"
     snap = snapshot(loop, inventory=files)
     reply(monkeypatch, lambda a: a.update(interpretation="example_reference"))
-    d = await Controller("assist").resolve(loop, snap, "patch_complete")
+    d = await Controller().resolve(loop, snap, "patch_complete")
     assert d.reason == "test_identity_unconfirmed" and d.action == "review_required"
 
 
@@ -160,9 +160,7 @@ async def test_diagnostic_for_review(monkeypatch):
     loop.example.script = "obj.load(mode='b')"
     loop.candidate.patch = "+ mode: str"
     reply(monkeypatch, lambda a: a.update(interpretation="diagnostic_literal"))
-    d = await Controller("assist").resolve(
-        loop, snapshot(loop, ["open('in', 'rb')"]), "patch_complete"
-    )
+    d = await Controller().resolve(loop, snapshot(loop, ["open('in', 'rb')"]), "patch_complete")
     assert d.reason == "interface_review_required" and d.action == "review_required"
     detail = next(
         call.kwargs["data"]

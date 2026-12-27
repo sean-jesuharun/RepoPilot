@@ -301,7 +301,7 @@ class BenchmarkResults(BaseModel):
 
 def phase_metrics(trace):
     usage = {}
-    if trace.manifest.get("policy_revision") in ("v2.3", "v2.4"):
+    if trace.contextual_verification:
         usage["REVIEW"] = {"calls": 0, "tokens": 0, "duration_ms": 0, "estimated": 0}
     steps = 0
     metrics = {"phase_usage": usage}

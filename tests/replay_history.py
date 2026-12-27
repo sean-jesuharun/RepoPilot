@@ -8,7 +8,7 @@ from repopilot.context.notes import Notebook
 from repopilot.models import BudgetConfig
 from repopilot.orchestrator.budget import BudgetManager
 from repopilot.orchestrator.progress import Progress, risk
-from repopilot.orchestrator.runners import targeted
+from repopilot.verification.common.runners import targeted
 
 
 def trace(name):

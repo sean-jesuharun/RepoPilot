@@ -27,8 +27,8 @@ def reserve(loop):
     return 2 * future, max(5.0, check * 2 + 2 * max(loop.progress.durations, default=1.0))
 
 
-async def ask(loop, packet, emit, *, detached=False):
-    cfg = loop.config.review
+async def ask(loop, packet, emit):
+    cfg = loop.config.verification
     model = loop.config.model
     budget = loop.budget
     limits = budget.config
@@ -49,7 +49,7 @@ async def ask(loop, packet, emit, *, detached=False):
         return Result("privacy")
     overhead = PROMPT_RESERVE if client.codex else 0
     projected = projected_tokens(payload, loop.progress.scale, overhead) + cap
-    tokens, seconds = (0, 0) if detached else reserve(loop)
+    tokens, seconds = reserve(loop)
     clock = asyncio.get_running_loop()
     deadline = getattr(loop, "deadline", None)
     timeout = (
@@ -63,7 +63,7 @@ async def ask(loop, packet, emit, *, detached=False):
         reason = "paused"
     elif (
         timeout < 1
-        or budget.steps_remaining < (1 if detached else 3)
+        or budget.steps_remaining < 3
         or projected
         > min(
             cfg.max_tokens,

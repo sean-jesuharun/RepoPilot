@@ -1,8 +1,8 @@
 from repopilot.benchmark import phase_metrics
 from repopilot.models import AgentState
-from repopilot.orchestrator.review.packet import build, serialize
-from repopilot.orchestrator.review.replay import record, replay, report
 from repopilot.telemetry.tracer import ExecutionTracer
+from repopilot.verification.contextual.packet import build, serialize
+from repopilot.verification.contextual.replay import record, replay, report
 from tests.llm.test_review import response, setup
 from tests.orchestrator.test_contextual_review import snapshot
 

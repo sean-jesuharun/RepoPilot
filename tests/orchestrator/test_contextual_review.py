@@ -4,15 +4,15 @@ from types import SimpleNamespace as NS
 import pytest
 
 from repopilot.models import HarnessConfig
-from repopilot.orchestrator.review.facts import collect
-from repopilot.orchestrator.verification import classify
 from repopilot.telemetry.storage import manifest
+from repopilot.verification.common.checks import classify
+from repopilot.verification.contextual.facts import collect
 
 NAME = "tests/test_core.py::test_example"
 
 
-def make_loop(issue="Parse inputs safely", mode="assist", **kw):
-    cfg = HarnessConfig(harness_revision="v2", review=dict(mode=mode), **kw)
+def make_loop(issue="Parse inputs safely", mode="contextual", **kw):
+    cfg = HarnessConfig(harness_revision="v2", verification=dict(mode=mode), **kw)
     good = classify(0, f"{NAME} PASSED\n1 passed in 1s", scope="pytest", plan="p")
     return NS(
         config=cfg,
@@ -54,13 +54,14 @@ def test_config():
     assert "review" not in json.loads(cfg.model_dump_json())
     assert manifest(cfg, "full")["policy_revision"] == "v2.2"
     cfg = make_loop().config
-    assert manifest(cfg, "full")["policy_revision"] == "v2.4"
+    assert manifest(cfg, "full")["policy_revision"] == "v2.6"
+    assert manifest(cfg, "full")["verification_mode"] == "contextual"
     with pytest.raises(ValueError):
         cfg.validate_revision("custom")
     with pytest.raises(ValueError):
-        HarnessConfig(review={"mode": "assist"}).validate_revision("full")
+        HarnessConfig(verification={"mode": "contextual"}).validate_revision("full")
     with pytest.raises(ValueError):
-        HarnessConfig(review={"mode": "assist", "max_tokens": 20001})
+        HarnessConfig(verification={"mode": "contextual", "max_tokens": 20001})
 
 
 def test_multiple_blockers():

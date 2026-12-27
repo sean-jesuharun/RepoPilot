@@ -1,5 +1,7 @@
 # Opt-in full policy. Use --dry-run for a provider-free preflight.
 harness_revision: v2
+verification:
+  mode: simple
 budget:
   max_steps: 80
   max_total_tokens: 1000000

@@ -16,7 +16,7 @@ async def test_image():
     cfg = task_config(
         HarnessConfig(
             harness_revision="v2",
-            verification_policy="strict",
+            verification={"mode": "contextual"},
             test_command="python -m pytest xarray/tests/test_dataarray.py -k stack",
         ),
         task,
