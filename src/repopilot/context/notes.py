@@ -63,7 +63,8 @@ INTERPRETATION = [
 
 
 class Notebook:
-    def __init__(self, limit=160, max_bytes=8_000_000):
+    def __init__(self, limit=160, max_bytes=8_000_000, *, guided=False):
+        self.guided = guided
         if limit < 1 or max_bytes < 1:
             raise ValueError("Invalid evidence limits")
         self.entries = deque()
@@ -106,7 +107,16 @@ class Notebook:
             for p in INTERPRETATION
             if isinstance(args.get(p.name), str) and len(args[p.name]) <= 180
         }
-        self.notes[key] = StateNote(owner=owner, revision=revision, evidence_id=key, **fields)
+        if self.guided and key in self.notes:
+            self.notes[key] = self.notes[key].model_copy(update=fields)
+        else:
+            self.notes[key] = StateNote(owner=owner, revision=revision, evidence_id=key, **fields)
+        if self.guided:
+            # Supersede only the field supplied, including an intentional empty value.
+            for name in fields:
+                for other, note in self.notes.items():
+                    if other != key and note.revision == revision and getattr(note, name):
+                        self.notes[other] = note.model_copy(update={name: ""})
         return item
 
     def retrieve(self, key, current, offset=0):
