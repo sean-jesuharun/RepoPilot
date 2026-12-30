@@ -169,13 +169,17 @@ def dependencies():
 def manifest(config, profile):
     root = Path(__file__).resolve().parents[1]
     verification = {}
+    if config.guided:
+        verification.update(
+            investigation_mode="guided", guidance_version=1, example_schema_version=1, engine="v2"
+        )
     if config.v2:
         verification["verification_mode"] = config.verification.mode
         if config.verification.mode == "contextual":
             verification["reviewer_limits"] = config.verification.model_dump(exclude={"mode"})
     return safe(
         dict(
-            revision="v2",
+            revision=config.release if config.guided else "v2",
             policy_revision="v2.6" if config.v2 else "v2.2",
             **verification,
             attempt=config.attempt,

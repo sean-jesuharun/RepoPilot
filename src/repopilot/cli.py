@@ -262,7 +262,7 @@ def solve(
     if config.v2 and not dry_run:
         from repopilot.telemetry.storage import manifest
 
-        output_dir = (output_dir or DEFAULT_OUTPUT_ROOT) / "v2" / loop.run_id
+        output_dir = (output_dir or DEFAULT_OUTPUT_ROOT) / config.release / loop.run_id
         loop.tracer.configure_v2(manifest(config, profile_name), output_dir)
     if verbose:
         loop.tracer.add_listener(lambda e: _print_live(console, e))

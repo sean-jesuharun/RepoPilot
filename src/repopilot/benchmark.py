@@ -409,7 +409,7 @@ class AblationRunner:
         if self.base_config.v2:
             import uuid
 
-            root = root / "v2" / uuid.uuid4().hex
+            root = root / self.base_config.release / uuid.uuid4().hex
         self.output_dir = root / profile
         self.max_workers = max(1, max_workers)
         self.dataset_name = dataset_name
@@ -567,7 +567,7 @@ class AblationRunner:
                 row = json.dumps(
                     dict(
                         instance_id=key,
-                        model_name_or_path="v2-" + model_name,
+                        model_name_or_path=self.base_config.release + "-" + model_name,
                         model_patch=patches[key],
                     )
                 )
@@ -618,7 +618,7 @@ class AblationRunner:
         verified = sum(1 for r in results if r.agent_verified)
         return BenchmarkResults(
             profile=self.profile,
-            harness_revision=self.base_config.harness_revision,
+            harness_revision=self.base_config.release,
             model=self.model,
             total_tasks=total,
             evaluated=evaluated,
@@ -788,7 +788,8 @@ class AblationRunner:
         summary = render_comparison([results])
         if self.base_config.v2:
             summary += (
-                "\n## V2 verification\n\n| Task | Stop | Check | Candidate | Scoring |"
+                f"\n## {self.base_config.release.upper()} verification\n\n"
+                "| Task | Stop | Check | Candidate | Scoring |"
                 "\n|---|---|---|---|---|\n"
             )
             for item in results.results:
@@ -1041,7 +1042,7 @@ def apply_harness_report(results: BenchmarkResults, report: dict[str, Any]) -> B
 
     V2 requires explicit scorer evidence. Legacy imports preserve historical scoring.
     """
-    if results.harness_revision == "v2":
+    if results.harness_revision in ("v2", "v3"):
         return _score_v2(results, report)
     resolved_ids = set(report.get("resolved_ids", []))
     tasks = []
@@ -1079,10 +1080,11 @@ def render_comparison(all_results: list[BenchmarkResults]) -> str:
     rows = []
     for r in all_results:
         resolved = f"{r.resolved} ({r.resolve_rate:.0%})" if r.evaluated else "not evaluated"
-        if r.harness_revision == "v2" and not r.evaluated and r.graded_count:
+        if r.harness_revision in ("v2", "v3") and not r.evaluated and r.graded_count:
             resolved = f"{r.resolved}/{r.graded_count} graded (partial)"
+        label = f" ({r.harness_revision})" if r.harness_revision in ("v2", "v3") else ""
         rows.append(
-            f"| {r.profile}{' (v2)' if r.harness_revision == 'v2' else ''} | "
+            f"| {r.profile}{label} | "
             f"{r.total_tasks} | {resolved} | "
             f"{r.agent_verified} ({r.agent_verified_rate:.0%}) | {r.governance_violations} | "
             f"{r.governance_blocks} | {r.stagnation_count} | {r.budget_exhaustion_count} | "
