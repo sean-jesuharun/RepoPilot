@@ -125,3 +125,51 @@ print({marker!r})
         if not loaded:
             details += "\nNo Python module from this checkout was observed."
         return ok, code, details
+
+
+def guided_schema(tool: ToolDefinition) -> ToolDefinition:
+    """Keep the explicit contract, with one shorthand for ordinary wrong values."""
+    return tool.model_copy(
+        update={
+            "description": tool.description
+            + (
+                " For a wrong value, end with a top-level assertion like "
+                'assert actual == expected, "Unexpected result" and omit expected_error. '
+                "Use a unique fixed message. Printing a value alone cannot qualify. "
+                "Otherwise provide the exact expected exception line."
+            ),
+            "parameters": [
+                p.model_copy(update={"required": False}) if p.name == "expected_error" else p
+                for p in tool.parameters
+            ],
+        }
+    )
+
+
+def guided_example(arguments: dict, plan: str) -> Example:
+    """Derive the declaration before execution. Never learn it from the traceback."""
+    script = arguments.get("script")
+    if "expected_error" in arguments:
+        return Example(script, arguments["expected_error"], plan)
+    if not isinstance(script, str) or len(script.encode()) > 24000:
+        raise ValueError("Provide a Python script up to 24 KB.")
+    tree = ast.parse(script)
+    last = tree.body[-1] if tree.body else None
+    if not isinstance(last, ast.Assert) or not isinstance(last.msg, ast.Constant):
+        raise ValueError("End with an assertion using a fixed message or supply expected_error.")
+    text = last.msg.value
+    if (
+        not isinstance(text, str)
+        or not 3 <= len(text) <= 400
+        or text.strip() != text
+        or len(text.splitlines()) != 1
+        or any(
+            isinstance(n, ast.Assert)
+            and n is not last
+            and isinstance(n.msg, ast.Constant)
+            and n.msg.value == text
+            for n in ast.walk(tree)
+        )
+    ):
+        raise ValueError("Use a unique single-line assertion message of 3 to 400 characters.")
+    return Example(script, f"AssertionError: {text}", plan)
