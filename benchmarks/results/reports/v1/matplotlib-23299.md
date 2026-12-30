@@ -52,7 +52,7 @@ For this task, no profile completed an issue fix. Full demonstrated the bug, but
 
 This is one run per included profile on one task; context-only was not run at the user's direction. Treat this as a task-specific trace analysis, not a general profile success-rate estimate or a causal ablation result. The model ran through Vercel AI Gateway at temperature 0, but all three initial request payloads differ and baseline encountered an insufficient-credit error.
 
-The report is derived from the saved per-profile `results.json`, `trace.json`, `predictions.jsonl`, and SWE-bench evaluation artifacts. No model calls were made while generating it. No RepoPilot source implementation was changed; the separate verification setup note remains in [VERIFICATION_SETUP_GAP.md](../../../VERIFICATION_SETUP_GAP.md).
+The report is derived from the saved per-profile `results.json`, `trace.json`, `predictions.jsonl`, and SWE-bench evaluation artifacts. No model calls were made while generating it. No RepoPilot source implementation was changed. The setup note is available with `git show 83834da:VERIFICATION_SETUP_GAP.md`.
 
 ## Artifact locations
 

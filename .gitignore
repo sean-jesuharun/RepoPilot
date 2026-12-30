@@ -19,7 +19,11 @@ htmlcov/
 
 # RepoPilot run outputs
 benchmarks/results/*
-!benchmarks/results/.gitkeep
+!benchmarks/results/reports/
+benchmarks/results/reports/**
+!benchmarks/results/reports/v1/
+!benchmarks/results/reports/v1/*.md
+repopilot_runs/
 .repopilot_tmp/
 
 # Local secrets

@@ -1,6 +1,6 @@
 # ChatGPT subscription inference for RepoPilot
 
-Use [`configs/codex.yaml`](configs/codex.yaml) to opt in. The provider is `codex_cli`. Existing HTTP providers remain available. The bundled configuration selects the full v2 workflow. The provider does not relax the harness's profile restrictions.
+Use [`configs/v2/codex-cli.yaml`](../../configs/v2/codex-cli.yaml) to opt in. The provider is `codex_cli`. Existing HTTP providers remain available. The bundled configuration selects the full v2 workflow. The provider does not relax the harness's profile restrictions.
 
 ## Setup
 
@@ -14,9 +14,9 @@ Use [`configs/codex.yaml`](configs/codex.yaml) to opt in. The provider is `codex
 Each command is a single line suitable for PowerShell or Bash.
 
 ```bash
-python -m repopilot benchmark --tasks benchmarks/tasks/django_11099.jsonl --profile full --config configs/codex.yaml --limit 1 --dry-run
-python -m repopilot benchmark --tasks benchmarks/tasks/django_11099.jsonl --profile full --config configs/codex.yaml --limit 1 --output-dir benchmarks/results/codex_full
-python -m repopilot solve --repo /path/to/repo --issue "Describe the issue here" --config configs/codex.yaml --profile full
+python -m repopilot benchmark --tasks benchmarks/tasks/django_11099.jsonl --profile full --config configs/v2/codex-cli.yaml --limit 1 --dry-run
+python -m repopilot benchmark --tasks benchmarks/tasks/django_11099.jsonl --profile full --config configs/v2/codex-cli.yaml --limit 1 --output-dir benchmarks/results/runs/codex-full
+python -m repopilot solve --repo /path/to/repo --issue "Describe the issue here" --config configs/v2/codex-cli.yaml --profile full
 ```
 
 The first command checks the task and its test environment without contacting Codex. The other commands use the account's allowance. The benchmark writes a new attempt directory under `<output-dir>/v2/<id>/full`. Local completion is distinct from an official SWE-bench grade. Keep test-only grading material out of model prompts.
@@ -27,7 +27,7 @@ Both commands support `--provider codex_cli` and `--model`. Select a GPT model a
 
 RepoPilot constructs its normal ordered messages, role and tool-call history, tool results, JSON function schemas and tool choice. Its existing context limits, v2 state notes, compaction and redaction apply first. The adapter never reconstructs a task from a benchmark name, adds hints, or replaces tool results with status labels.
 
-For each decision [the adapter](src/repopilot/llm/codex.py) serializes that request as UTF-8 JSON after a fixed transport instruction. It invokes [`codex exec`](https://developers.openai.com/codex/noninteractive/) over stdin in a fresh temporary directory. No shell command is constructed from model text. The CLI receives a small environment allowlist, forced ChatGPT login and OpenAI provider settings. The invocation is ephemeral and read-only with user configuration ignored, shell tools, subagents, web search, hooks, apps and plugins disabled. The adapter rejects unexpected native action events. The CLI still adds its own instructions and model context. The transport does not offer native Chat Completions roles or byte-identical cloud requests across providers.
+For each decision [the adapter](../../src/repopilot/llm/codex.py) serializes that request as UTF-8 JSON after a fixed transport instruction. It invokes [`codex exec`](https://developers.openai.com/codex/noninteractive/) over stdin in a fresh temporary directory. No shell command is constructed from model text. The CLI receives a small environment allowlist, forced ChatGPT login and OpenAI provider settings. The invocation is ephemeral and read-only with user configuration ignored, shell tools, subagents, web search, hooks, apps and plugins disabled. The adapter rejects unexpected native action events. The CLI still adds its own instructions and model context. The transport does not offer native Chat Completions roles or byte-identical cloud requests across providers.
 
 The response schema asks for content and an ordered array of calls. Arguments are JSON-encoded strings to preserve optional fields in the original schemas. RepoPilot validates the whole batch, assigns call IDs and routes actions through its existing state machine and governance checks. Invalid batches execute no actions. Text is never reinterpreted as a tool call. Only RepoPilot runs project tools.
 
@@ -50,7 +50,7 @@ There is no application-level automatic retry after a Codex failure. Check CLI i
 ## Evidence and verification
 
 - The trace's `initial_llm_request` and existing request hashes describe the prepared RepoPilot payload. A `codex_inference` event adds SHA-256 digests for the actual stdin, output schema and final response, the CLI version, login mode, effort and usage. It excludes CLI credentials and reasoning. The first input digest can be recomputed for an unredacted trace using the **same adapter revision**. This measures the CLI boundary, not OpenAI's internal wire representation.
-- See [adapter tests](tests/llm/test_codex.py) and [offline Docker regression](tests/integration/test_codex_cli.py). These commands make no live model calls.
+- See [adapter tests](../../tests/llm/test_codex.py) and [offline Docker regression](../../tests/integration/test_codex_cli.py). These commands make no live model calls.
 
 ```bash
 python -m pytest -q tests/llm/test_codex.py

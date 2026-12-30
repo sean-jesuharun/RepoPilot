@@ -1,11 +1,11 @@
 # RepoPilot v2.6 cleanup validation
 
-The [implementation plan](V2_6_ARCHITECTURAL_CLEANUP_PLAN.md) covers the migration from `repopilot-v2.5` at `7df5244405cb909abbc5be37fef45755035ed7d0`. [Configuration and migration instructions](README.md#verification-in-v26) cover new runs. The original tag remains the reference for reproducing retired modes.
+The [implementation plan](verification-plan.md) covers the migration from `repopilot-v2.5` at `7df5244405cb909abbc5be37fef45755035ed7d0`. [Configuration and migration instructions](../../README.md#verification-in-v26) cover new runs. The original tag remains the reference for reproducing retired modes.
 
 ## Architecture verified
 
-- The v2 factory constructs one verifier per run. The agent loop receives complete, retry, repair or stop decisions. Shared execution and recovery live in [engine.py](src/repopilot/verification/engine.py).
-- [Simple](src/repopilot/verification/simple.py) needs no contextual imports or reviewer. [Contextual](src/repopilot/verification/contextual/verifier.py) owns the additional evidence checks and reviewer limits. Its internal checks cannot be selected as a third mode.
+- The v2 factory constructs one verifier per run. The agent loop receives complete, retry, repair or stop decisions. Shared execution and recovery live in [engine.py](../../src/repopilot/verification/engine.py).
+- [Simple](../../src/repopilot/verification/simple.py) needs no contextual imports or reviewer. [Contextual](../../src/repopilot/verification/contextual/verifier.py) owns the additional evidence checks and reviewer limits. Its internal checks cannot be selected as a third mode.
 - The legacy harness remains available. Retired verification selectors fail validation before execution. Archived shadow decisions remain inspectable offline. For the old model-backed shadow workflow, use the original tag in a separate checkout.
 - New v2 manifests identify the mode and policy revision. Contextual manifests also record the reviewer limits. Reports continue to distinguish local checks from official grading.
 
