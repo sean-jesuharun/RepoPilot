@@ -16,7 +16,8 @@ from tests.integration.test_v2 import EXAMPLE
 pytestmark = [pytest.mark.integration, requires_docker]
 
 
-async def test_codex_full_profile(sample_repo, monkeypatch):
+@pytest.mark.parametrize("mode", ["classic", "guided"])
+async def test_codex_full_profile(sample_repo, monkeypatch, mode):
     actions = iter(
         [
             ("read_file_lines", {"path": MATH, "start_line": 1, "end_line": 30}),
@@ -52,11 +53,19 @@ async def test_codex_full_profile(sample_repo, monkeypatch):
     monkeypatch.setattr(codex, "_run", run)
     monkeypatch.setattr(codex, "_executable", lambda: "codex")
     cfg, _ = build_config(Path(__file__).resolve().parents[2] / "configs/v2/codex-cli.yaml")
+    cfg = cfg.model_copy(update={"investigation_mode": mode})
     loop = AgentLoop(cfg, sample_repo, ISSUE)
     trace = await loop.run()
     assert trace.resolved and trace.check_verdict == "passed", trace.stop_reason
     assert len(inputs) == 5 and trace.total_tokens == 50600
     assert inputs[0][0] == trace.initial_llm_request["payload"]
+    example = next(
+        tool["function"]
+        for tool in inputs[0][0]["tools"]
+        if tool["function"]["name"] == "run_example"
+    )
+    assert ("expected_error" in example["parameters"]["required"]) == (mode == "classic")
+    assert ("Investigation data" in inputs[1][0]["messages"][1]["content"]) == cfg.guided
     assert trace.initial_llm_request["endpoint"] == codex.ENDPOINT
     assert [h for _, h in inputs] == [
         e.data["stdin_sha256"] for e in trace.events if e.event_type == "codex_inference"

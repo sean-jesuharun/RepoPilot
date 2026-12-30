@@ -155,6 +155,8 @@ class Progress:
 
         overhead = PROMPT_RESERVE if getattr(loop.llm, "codex", None) else 0
 
+        guided = loop.config.guided
+        level = "full"
         while True:
             if isinstance(loop.llm, LLMClient):
                 loop.llm.completion_cap = loop.config.model.max_completion_tokens
@@ -179,8 +181,15 @@ class Progress:
                         loop.llm.dispatch_deadline = deadline - check_seconds
                 self.payload = payload
                 break
-            if len(messages) > 2:
+            if guided and level != "none":
+                level = "compact" if level == "full" else "none"
+                messages = [messages[0], loop._opening(messages[2:], level), *messages[2:]]
+            elif len(messages) > 2:
                 messages = messages[:2]
+                # A failure hint previously in history may now be the only useful handoff.
+                if guided:
+                    level = "compact"
+                    messages[1] = loop._opening([], level)
             elif include_map:
                 include_map = False
                 messages = [
@@ -197,6 +206,7 @@ class Progress:
             "admission",
             state=loop.fsm.current_state,
             data={
+                **({"guidance": loop.guidance_view.metadata()} if guided else {}),
                 "estimate": projected,
                 "transport_reserve": overhead,
                 "step": budget.steps_used + 1,
@@ -213,7 +223,9 @@ class Progress:
                 "tools": estimate(payload.get("tools", [])),
                 "issue": estimate(loop.issue_text),
                 "map": estimate(loop.repo_map) if include_map else 0,
-                "notes": estimate(loop.notes.summary(loop.revision)),
+                "notes": estimate(
+                    loop.guidance_view.body if guided else loop.notes.summary(loop.revision)
+                ),
                 "history": estimate([m.content for m in messages[2:]]),
             },
         )

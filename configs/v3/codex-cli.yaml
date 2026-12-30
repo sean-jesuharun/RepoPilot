@@ -1,0 +1,19 @@
+# Opt-in ChatGPT subscription inference. Never set an API key in this file.
+harness_revision: v2
+investigation_mode: guided
+verification:
+  mode: simple
+model:
+  provider: codex_cli
+  model_name: gpt-6.3-astra
+  codex_effort: low
+  codex_timeout_seconds: 180
+  max_completion_tokens: 8192
+budget:
+  max_steps: 16
+  max_total_tokens: 250000
+  max_step_tokens: 40000
+  max_elapsed_seconds: 1800
+sandbox:
+  network_mode: none
+  timeout_seconds: 300
