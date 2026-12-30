@@ -22,7 +22,7 @@ from repopilot.models import (
     ToolParameter,
 )
 
-CONFIG = Path(__file__).resolve().parents[2] / "configs/codex.yaml"
+CONFIG = Path(__file__).resolve().parents[2] / "configs/v2/codex-cli.yaml"
 TOOL = ToolDefinition(
     name="inspect_source",
     description="Read an exact range",
@@ -367,7 +367,7 @@ def test_benchmark_reports_interruption(tmp_path, monkeypatch):
         [
             "benchmark",
             "--tasks",
-            str(CONFIG.parents[1] / "tests/fixtures/swebench_lite_sample.jsonl"),
+            str(Path(__file__).resolve().parents[2] / "tests/fixtures/swebench_lite_sample.jsonl"),
             "--profile",
             "full",
             "--config",

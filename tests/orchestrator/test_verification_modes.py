@@ -69,10 +69,33 @@ def test_reviewer_limits_are_recorded_only_for_contextual_runs():
         assert "reviewer_limits" not in manifest(other, "full")
 
 
-@pytest.mark.parametrize("config", ["v2", "codex"])
+@pytest.mark.parametrize("config", ["v2/openrouter", "v2/codex-cli", "v2/vercel-kimi"])
 def test_shipped_default(config):
     cfg = HarnessConfig.from_yaml(Path("configs") / f"{config}.yaml")
     assert cfg.v2 and cfg.verification.mode == "simple"
+
+
+def test_minimax_full_preset():
+    cfg, profile = build_config(Path("configs/v2/vercel-minimax-m2.5.yaml"), profile="full")
+    assert profile == "full" and cfg.v2 and cfg.verification.mode == "simple"
+    assert cfg.model.provider == "vercel"
+    assert cfg.model.model_name == "minimax/minimax-m2.5"
+    assert cfg.model.base_url == "https://ai-gateway.vercel.sh/v1"
+    assert cfg.budget.max_steps == 80
+    assert cfg.budget.max_total_tokens == 1_000_000
+    assert cfg.sandbox.network_mode == "none"
+
+
+def test_kimi_comparison_preset():
+    kimi, _ = build_config(Path("configs/v2/vercel-kimi.yaml"), profile="full")
+    codex, _ = build_config(Path("configs/v2/codex-cli.yaml"), profile="full")
+    assert kimi.model.provider == "vercel"
+    assert kimi.model.model_name == "moonshotai/kimi-k2.7-code"
+    assert kimi.model.base_url == "https://ai-gateway.vercel.sh/v1"
+    assert kimi.budget == codex.budget
+    assert kimi.sandbox == codex.sandbox
+    assert kimi.verification == codex.verification
+    assert kimi.model.max_completion_tokens == codex.model.max_completion_tokens
 
 
 def test_duplicate_identity_is_per_run():

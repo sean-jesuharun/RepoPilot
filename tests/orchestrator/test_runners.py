@@ -143,7 +143,7 @@ def test_command_provenance(configs_dir):
     from repopilot.benchmark import SWEBenchTask, task_config
     from repopilot.models import HarnessConfig
 
-    cfg = HarnessConfig.from_yaml(configs_dir / "default_harness.yaml")
+    cfg = HarnessConfig.from_yaml(configs_dir / "legacy/defaults.yaml")
     assert cfg == HarnessConfig()
     assert not cfg.command_pinned("test_command")
     assert HarnessConfig(test_command="python -m pytest").command_pinned("test_command")

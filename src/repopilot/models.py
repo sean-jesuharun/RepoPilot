@@ -106,7 +106,7 @@ class FeatureFlags(BaseModel):
 
 
 class AblationProfile(FeatureFlags):
-    """A named ablation configuration from configs/ablation_profiles.yaml."""
+    """A named ablation configuration from configs/legacy/ablation-profiles.yaml."""
 
     description: str = ""
 
@@ -209,14 +209,14 @@ class HarnessConfig(BaseModel):
         """Load and validate a harness config from a YAML file.
 
         Args:
-            path: Path to a YAML file following the configs/default_harness.yaml schema.
+            path: Path to a YAML file following the configs/legacy/defaults.yaml schema.
 
         Returns:
             The validated HarnessConfig. Keys missing from the file take their defaults.
         """
         data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
         config = cls.model_validate(data)
-        shipped = Path(__file__).resolve().parents[2] / "configs" / "default_harness.yaml"
+        shipped = Path(__file__).resolve().parents[2] / "configs" / "legacy/defaults.yaml"
         if Path(path).resolve() == shipped:
             config._command_pins = frozenset()
         return config
@@ -226,7 +226,7 @@ def load_ablation_profiles(path: Path) -> dict[str, AblationProfile]:
     """Load and validate every profile in an ablation profiles YAML file.
 
     Args:
-        path: Path to a YAML file following the configs/ablation_profiles.yaml schema.
+        path: Path to a YAML file following the configs/legacy/ablation-profiles.yaml schema.
 
     Returns:
         Mapping of profile name to its validated AblationProfile.

@@ -320,8 +320,8 @@ class SandboxManager:
             except docker.errors.DockerException as err:
                 raise SandboxError(
                     f"Docker image '{image}' not found locally and could not be pulled. "
-                    "For the default image run: docker build -f docker/Dockerfile.sandbox "
-                    "-t repopilot-sandbox:latest docker/"
+                    "For the default image run: docker build "
+                    "-t repopilot-sandbox:latest docker/sandbox"
                 ) from err
         try:
             return self.client.containers.run(

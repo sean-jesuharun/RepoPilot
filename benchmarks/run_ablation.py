@@ -1,4 +1,4 @@
-"""Ablation benchmark runner (plan §18).
+"""Ablation benchmark runner.
 
 The implementation lives in ``repopilot.benchmark`` so the ``repopilot benchmark``
 command can use it. This script runs it and adds a comparison of saved results.
@@ -8,7 +8,7 @@ Usage:
     python benchmarks/run_ablation.py run --tasks tasks.jsonl --profile full --evaluate
 
     # Compare saved profiles (the spec's benchmark table):
-    python benchmarks/run_ablation.py compare benchmarks/results/*/results.json
+    python benchmarks/run_ablation.py compare first/results.json second/results.json
 """
 
 from __future__ import annotations

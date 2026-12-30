@@ -1,6 +1,6 @@
 """Built-in ablation profiles (Config A/B/C from the specification).
 
-These mirror ``configs/ablation_profiles.yaml`` so the CLI works without the repo's
+These mirror ``configs/legacy/ablation-profiles.yaml`` so the CLI works without the repo's
 ``configs/`` folder; a test keeps the two identical.
 """
 

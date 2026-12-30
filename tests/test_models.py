@@ -164,7 +164,7 @@ def test_message_rejects_invalid_role() -> None:
 
 
 def test_default_harness_yaml_matches_model_defaults(configs_dir: Path) -> None:
-    loaded = HarnessConfig.from_yaml(configs_dir / "default_harness.yaml")
+    loaded = HarnessConfig.from_yaml(configs_dir / "legacy/defaults.yaml")
     assert loaded == HarnessConfig()
 
 
@@ -191,7 +191,7 @@ def test_from_yaml_invalid_value_raises(tmp_path: Path) -> None:
 
 
 def test_ablation_profiles_yaml_loads(configs_dir: Path) -> None:
-    profiles = load_ablation_profiles(configs_dir / "ablation_profiles.yaml")
+    profiles = load_ablation_profiles(configs_dir / "legacy/ablation-profiles.yaml")
     assert set(profiles) == {"baseline", "governance", "context_only", "full"}
     assert all(isinstance(p, AblationProfile) for p in profiles.values())
 

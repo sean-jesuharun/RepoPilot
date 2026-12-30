@@ -1,5 +1,8 @@
 # Opt-in full policy. Use --dry-run for a provider-free preflight.
 harness_revision: v2
+model:
+  provider: openrouter
+  model_name: qwen/qwen3-coder
 verification:
   mode: simple
 budget:

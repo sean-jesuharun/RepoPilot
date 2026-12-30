@@ -12,7 +12,7 @@ from repopilot.verification.contextual import packet, replay, reviewer, roundtri
 from repopilot.verification.contextual.contracts import Snapshot
 from tests._support import ScriptedLLM
 
-ROOT = Path("benchmarks/results/v23_gpt_campaign_01")
+ROOT = Path("benchmarks/results/v2.3/contextual-nine-issues")
 
 
 def archived(suffix):

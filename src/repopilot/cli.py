@@ -216,7 +216,7 @@ def main() -> None:
     "--config",
     "config_path",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="Harness config YAML (see configs/default_harness.yaml).",
+    help="Harness config YAML (see configs/v2/).",
 )
 @click.option(
     "--output-dir",
@@ -390,7 +390,7 @@ def _print_summary(
 @click.option(
     "--output-dir",
     type=click.Path(file_okay=False, path_type=Path),
-    default=Path("benchmarks/results"),
+    default=Path("benchmarks/results/runs"),
     show_default=True,
 )
 @click.option("--max-workers", type=int, default=1, show_default=True)
@@ -415,7 +415,7 @@ def _print_summary(
     type=click.Choice(["docker", "local"]),
     default="docker",
     show_default=True,
-    help="Run the harness in its Docker image (docker/Dockerfile.scorer) or with this Python.",
+    help="Run the harness in its Docker image (docker/scorer/Dockerfile) or with this Python.",
 )
 @click.option("--run-id", help="Evaluation run ID (default: repopilot-<profile>-<time>).")
 @click.option("--dry-run", is_flag=True, help="Preflight task images without inference or grading.")

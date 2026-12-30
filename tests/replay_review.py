@@ -28,7 +28,7 @@ CASES = {
 
 @pytest.mark.parametrize("task", CASES)
 def test_local_verdict(task):
-    root = Path("benchmarks/results/v22_gpt_campaign_01")
+    root = Path("benchmarks/results/v2.2/gpt-nine-issues")
     attempts = [json.loads(p.read_bytes()) for p in root.glob(f"*/v2/*/full/{task}/trace.json")]
     (trace,) = [t for t in attempts if t["total_tokens"]]
 

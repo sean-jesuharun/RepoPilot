@@ -574,7 +574,7 @@ class AgentLoop:
     def _is_explicit(self, field_name: str) -> bool:
         """Whether a config field was set to something other than its built-in default.
 
-        The shipped default_harness.yaml spells out the defaults; loading it must not
+        The shipped legacy/defaults.yaml spells out the defaults; loading it must not
         switch off discovery.
         """
         if self.config.v2 and self.config.command_pinned(field_name):

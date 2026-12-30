@@ -51,7 +51,7 @@ async def test_codex_full_profile(sample_repo, monkeypatch):
 
     monkeypatch.setattr(codex, "_run", run)
     monkeypatch.setattr(codex, "_executable", lambda: "codex")
-    cfg, _ = build_config(Path(__file__).resolve().parents[2] / "configs/codex.yaml")
+    cfg, _ = build_config(Path(__file__).resolve().parents[2] / "configs/v2/codex-cli.yaml")
     loop = AgentLoop(cfg, sample_repo, ISSUE)
     trace = await loop.run()
     assert trace.resolved and trace.check_verdict == "passed", trace.stop_reason

@@ -152,7 +152,7 @@ def test_classify_protected_uses_posix_and_skips_internal() -> None:
         "Jenkinsfile",
         "Makefile",
         "Dockerfile",
-        "docker/Dockerfile.sandbox",
+        "docker/sandbox/Dockerfile",
         ".git/config",
         ".git/hooks/pre-commit",
     ],

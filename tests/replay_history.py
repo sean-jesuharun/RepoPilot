@@ -12,12 +12,12 @@ from repopilot.verification.common.runners import targeted
 
 
 def trace(name):
-    (path,) = Path("benchmarks/results").glob(name + "*kimi*/full/*/trace.json")
+    (path,) = Path("benchmarks/results/v1/kimi").glob(name + "*/full/*/trace.json")
     return json.loads(path.read_text(encoding="utf8"))
 
 
 def test_pytest():
-    events = trace("pytest_9359")["events"]
+    events = trace("pytest-9359")["events"]
     budget = BudgetManager(BudgetConfig(max_steps=80, max_total_tokens=1000000))
     for e in events:
         if e["event_type"] != "llm_call":
@@ -75,9 +75,9 @@ def test_django():
 
 
 def test_flask():
-    (path,) = Path("benchmarks/results/flask_trial3_kimi/full").rglob("report.json")
+    (path,) = Path("benchmarks/results/v1/kimi/flask-4045/full").rglob("report.json")
     report = json.loads(path.read_text(encoding="utf8"))["pallets__flask-4045"]
     tests = report["tests_status"]["FAIL_TO_PASS"]
-    assert trace("flask_trial3")["resolved"] and not report["resolved"]
+    assert trace("flask-4045")["resolved"] and not report["resolved"]
     assert any("dotted_name_not_allowed" in t for t in tests["success"])
     assert any("custom_endpoint_with_dots" in t for t in tests["failure"])

@@ -50,7 +50,7 @@ from repopilot.telemetry.reporter import ReportGenerator, run_facts
 DEFAULT_DATASET = "SWE-bench/SWE-bench_Lite"
 SWEBENCH_WORKSPACE = "/testbed"
 # The official scorer, run in Linux (Windows Application Control blocks its DLLs on the
-# host, verified). Built from docker/Dockerfile.scorer.
+# host, verified). Built from docker/scorer/Dockerfile.
 SCORER_IMAGE = "repopilot-swebench-scorer:5.0.2"
 _START_MARKER = ">>>>> Start Test Output"
 _END_MARKER = ">>>>> End Test Output"
@@ -732,7 +732,7 @@ class AblationRunner:
             if check.returncode != 0:
                 raise RuntimeError(
                     f"Scorer image {SCORER_IMAGE} not found. Build it with: docker build "
-                    f"-f docker/Dockerfile.scorer -t {SCORER_IMAGE} docker/"
+                    f"-t {SCORER_IMAGE} docker/scorer"
                 )
         try:
             completed = runner(

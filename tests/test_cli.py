@@ -329,7 +329,7 @@ def test_vercel_needs_its_own_key(
 
 
 def test_vercel_trial_config(configs_dir: Path) -> None:
-    config = HarnessConfig.from_yaml(configs_dir / "vercel_flask_trial.yaml")
+    config = HarnessConfig.from_yaml(configs_dir / "legacy/vercel-qwen.yaml")
     assert config.budget.max_steps == 80
     assert config.budget.max_total_tokens == 1_000_000
     assert config.model.provider == "vercel"
@@ -473,7 +473,7 @@ def test_build_config_defaults_and_unknown_profile_file(tmp_path: Path) -> None:
 
 
 def test_builtin_profiles_match_yaml(configs_dir: Path) -> None:
-    assert load_ablation_profiles(configs_dir / "ablation_profiles.yaml") == BUILTIN_PROFILES
+    assert load_ablation_profiles(configs_dir / "legacy/ablation-profiles.yaml") == BUILTIN_PROFILES
 
 
 def test_load_dotenv_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -490,9 +490,9 @@ def test_load_dotenv_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_explicit_config_detection(tmp_path: Path, configs_dir: Path) -> None:
-    # The shipped default_harness.yaml spells out the default test command; that must
+    # The shipped legacy/defaults.yaml spells out the default test command; that must
     # not count as an explicit choice that switches off discovery.
-    shipped = HarnessConfig.from_yaml(configs_dir / "default_harness.yaml")
+    shipped = HarnessConfig.from_yaml(configs_dir / "legacy/defaults.yaml")
     loop = AgentLoop(shipped, tmp_path, "i", llm=object(), sandbox=object())  # type: ignore[arg-type]
     assert "test_command" in shipped.model_fields_set
     assert loop._is_explicit("test_command") is False
