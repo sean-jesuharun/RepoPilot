@@ -4,12 +4,16 @@ Start with the [v2.6 quickstart](../README.md). The guides describe the current 
 
 ## Guides and architecture
 
+- [V3 guided investigation and rollback](guides/guided-investigation.md) · [Implementation plan](architecture/v3-investigation-plan.md)
+
 - [Codex CLI authentication, budgets and traces](guides/codex-cli.md)
 - [SWE-bench setup, evaluation and archived results](guides/benchmarks.md)
 - [How verification is organized](architecture/verification-plan.md)
 - [v2.6 regression tests and validation](architecture/verification-validation.md)
 
 ## Experiments
+
+Read the [V3 guided pilot results](experiments/v3-guided-pilot.md) for the five matched live comparisons.
 
 | Version | Question | Reports |
 | --- | --- | --- |

@@ -4,6 +4,8 @@ RepoPilot takes a Python repository and an issue description, investigates the p
 
 **v2.6** uses the full workflow and offers two verification modes. Pass a [v2 configuration](configs/v2) explicitly. Omitting the config selects the legacy harness.
 
+**V3 guided investigation** is an [opt-in pilot](docx/guides/guided-investigation.md) for the full profile with simple verification. It adds investigation notes, activity summaries and recovery guidance. Existing configurations keep their current behaviour.
+
 [Codex setup](docx/guides/codex-cli.md) · [Benchmarks and results](docx/guides/benchmarks.md) · [Documentation index](docx/README.md)
 
 ## First run
