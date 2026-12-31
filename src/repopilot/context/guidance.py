@@ -63,6 +63,10 @@ class View:
     reason: str = ""
     level: str = "none"
 
+    metrics: dict | None = None
+    action: str = ""
+    omitted: tuple[str, ...] = ()
+
     def metadata(self):
         return dict(
             level=self.level,
@@ -70,7 +74,8 @@ class View:
             digest=digest(self.body),
             evidence=self.ids,
             feedback=self.reason,
-            activity=json.loads(self.body).get("activity") if self.body else None,
+            activity=self.metrics,
+            **({"action": self.action, "omitted": self.omitted} if self.action else {}),
         )
 
 
@@ -92,6 +97,7 @@ def _coverage(records):
 class Investigation:
     def __init__(self, refined=False):
         self.refined = refined
+        self.last_check = None
         self.recent = deque(maxlen=12)
 
     def record(self, item, success, metadata, args):
@@ -116,6 +122,8 @@ class Investigation:
                 if k not in {"hypothesis", "question", "rejected", "next_action"}
             }
             search = digest(json.dumps([item.kind, query], sort_keys=True))
+        if self.refined and item.kind == "check_example":
+            self.last_check = (item.revision, item.case, success)
         snapshot = ""
         partial = 0
         unknown = False
@@ -186,6 +194,134 @@ class Investigation:
             "previously_returned": duplicate,
             "repeated_searches": len(searches) - len(set(searches)),
         }
+
+    def summary(
+        self, notebook, revision, case, feedback, *, tools, candidate, reserved, compact=False
+    ):
+        """Render only confirmed status and attributed observations, without mutating them."""
+        limit = 520 if compact else 1720
+        lines = []
+        omitted = []
+        ids = []
+
+        def add(label, text):
+            line = f"{label} - {text}"
+            if sum(len(x) + 1 for x in lines) + len(line) > limit:
+                omitted.append(label)
+                return False
+            lines.append(line)
+            return True
+
+        status, action, advice = self.decision(case, revision, candidate, tools, reserved)
+        add("Objective", status)
+        if feedback and not reserved:
+            action = "recover"
+            add("Recovery", feedback.text)
+        elif advice:
+            add("Next option", advice)
+        primary = notebook.primary
+        if primary:
+            scope = "earlier" if (primary.revision, primary.case) != (revision, case) else "current"
+            add(
+                "Unconfirmed explanation",
+                f"{scope} turn {primary.turn}, " + json.dumps(primary.text),
+            )
+        if notebook.conflict:
+            add("Update", "Conflicting explanations supplied together. No change made.")
+        activity = self.activity(revision)
+        if not compact:
+            total = activity["read_lines"]
+            text = f"Last {activity['window']} operations, {activity['failures']} unsuccessful."
+            if total:
+                text += f" {activity['previously_returned']} of {total} lines repeated."
+            if activity["partial"]:
+                text += f" {activity['partial']} rows shortened."
+            if activity["unknown"]:
+                text += f" {activity['unknown']} reads excluded for missing range data."
+            if activity["repeated_searches"]:
+                text += f" Repeated searches: {activity['repeated_searches']}."
+            if activity["window"]:
+                add("Activity", text)
+            records = list(self.recent)
+            reads = [r for r in records if r.start]
+            if reads:
+                last = reads[-1]
+                overlap = _coverage(reads)[0] - _coverage(reads[:-1])[0]
+                add(
+                    "Last read",
+                    f"{json.dumps(last.path)} lines {last.start}-{last.end}, "
+                    f"{overlap} repeated at that file version.",
+                )
+        else:
+            omitted.append("Activity")
+
+        entries = {e.key: e for e in notebook.entries if not e.unavailable}
+        for r in reversed(self.recent):
+            e = entries.get(r.evidence)
+            if not e or e.key in ids:
+                continue
+            old = e.revision != revision or (e.case and e.case != case)
+            label = "Historical" if old else "Evidence"
+            result = "succeeded" if r.success else "failed"
+            if add(label, f"{e.key} {r.tool} {result} {json.dumps(e.location)}"):
+                ids.append(e.key)
+                note = notebook.notes[e.key]
+                if not old and not compact:
+                    for name, value in (
+                        ("Local idea", note.hypothesis),
+                        ("Open question", note.question),
+                        ("Rejected idea", note.rejected),
+                    ):
+                        if value:
+                            add(name, json.dumps(value))
+            if len(ids) >= (1 if compact else 4):
+                break
+        return View(
+            chr(10).join(lines),
+            tuple(ids),
+            feedback.reason if feedback else "",
+            "compact" if compact else "full",
+            activity,
+            action,
+            tuple(dict.fromkeys(omitted)),
+        )
+
+    def decision(self, case, revision, candidate, tools, reserved):
+        if reserved:
+            return "Use the current feedback or focused investigation instruction.", "reserved", ""
+        if not case and "run_example" in tools:
+            return (
+                "Reproduce the reported symptom on the original checkout.",
+                "reproduce",
+                "Try run_example with a check of the expected result. "
+                "If blocked, inspect the specific missing fact.",
+            )
+        if case and not candidate and "edit_file" in tools:
+            return (
+                "The symptom is confirmed. Correct the source.",
+                "edit",
+                "Try a small reversible edit, or identify what is missing before editing.",
+            )
+        if case and candidate:
+            if self.last_check == (revision, case, True) and "signal_patch_complete" in tools:
+                return (
+                    "The current change passed its example.",
+                    "verify",
+                    "Consider signal_patch_complete for clean verification.",
+                )
+            if self.last_check == (revision, case, False):
+                return (
+                    "The change failed its example.",
+                    "revise",
+                    "Use the failure to reconsider the change or explanation.",
+                )
+            if "check_example" in tools:
+                return (
+                    "The current change is untested against the example.",
+                    "check",
+                    "Try check_example.",
+                )
+        return "Continue with the available tools.", "inspect", ""
 
     def view(self, notebook, revision, feedback, compact=False, case=""):
         data = {}
@@ -262,7 +398,11 @@ class Investigation:
                     del data["source_excerpt"]
         body = json.dumps(data, ensure_ascii=True)
         return View(
-            body, tuple(ids), feedback.reason if feedback else "", "compact" if compact else "full"
+            body,
+            tuple(ids),
+            feedback.reason if feedback else "",
+            "compact" if compact else "full",
+            data.get("activity"),
         )
 
 

@@ -686,7 +686,10 @@ class AgentLoop:
                     f"Inspect {self.revision} to answer {self.progress.question}. "
                     f"Call resume within {self.progress.remaining} turns."
                 )
-            if self.progress.idle >= 3 or risk(self.budget):
+            if self.config.refined:
+                if not self.fsm.resume_state:
+                    action = "Use the objective below. Investigate further if needed."
+            elif self.progress.idle >= 3 or risk(self.budget):
                 action += (
                     " Checkpoint: choose a discriminating example, minimal edit or "
                     "focused investigation now. Avoid repeat probes."
@@ -766,13 +769,30 @@ class AgentLoop:
             ):
                 hint = None
             try:
-                self.guidance_view = self.investigation.view(
-                    self.notes,
-                    self.revision,
-                    hint,
-                    compact=level == "compact",
-                    case=self.example.key if self.example else "",
-                )
+                if self.config.refined:
+                    self.guidance_view = self.investigation.summary(
+                        self.notes,
+                        self.revision,
+                        self.example.key if self.example else "",
+                        hint,
+                        tools={t.name for t in self.available_tools()},
+                        candidate=bool(self.candidate),
+                        reserved=bool(
+                            self.fsm.resume_state
+                            or self.feedback
+                            or self.verifier.repair
+                            or (self.guidance_feedback and not hint)
+                        ),
+                        compact=level == "compact",
+                    )
+                else:
+                    self.guidance_view = self.investigation.view(
+                        self.notes,
+                        self.revision,
+                        hint,
+                        compact=level == "compact",
+                        case=self.example.key if self.example else "",
+                    )
             except Exception:
                 self.tracer.record_event(
                     "guidance_unavailable", state=self.fsm.current_state, data={"level": level}

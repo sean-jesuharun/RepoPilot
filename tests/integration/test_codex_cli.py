@@ -16,7 +16,7 @@ from tests.integration.test_v2 import EXAMPLE
 pytestmark = [pytest.mark.integration, requires_docker]
 
 
-@pytest.mark.parametrize("mode", ["classic", "guided"])
+@pytest.mark.parametrize("mode", ["classic", "guided", "refined"])
 async def test_codex_full_profile(sample_repo, monkeypatch, mode):
     actions = iter(
         [
@@ -53,7 +53,12 @@ async def test_codex_full_profile(sample_repo, monkeypatch, mode):
     monkeypatch.setattr(codex, "_run", run)
     monkeypatch.setattr(codex, "_executable", lambda: "codex")
     cfg, _ = build_config(Path(__file__).resolve().parents[2] / "configs/v2/codex-cli.yaml")
-    cfg = cfg.model_copy(update={"investigation_mode": mode})
+    cfg = cfg.model_copy(
+        update={
+            "investigation_mode": "guided" if mode == "refined" else mode,
+            "guidance_version": 2 if mode == "refined" else 1,
+        }
+    )
     loop = AgentLoop(cfg, sample_repo, ISSUE)
     trace = await loop.run()
     assert trace.resolved and trace.check_verdict == "passed", trace.stop_reason

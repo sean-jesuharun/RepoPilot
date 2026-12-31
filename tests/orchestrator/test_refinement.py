@@ -69,3 +69,38 @@ def test_primary_survives_local_findings_and_conflicting_batch():
     n.propose("")
     n.finish_turn(5, "new", "c")
     assert n.primary is None
+
+
+def test_plain_view_limits_and_decisions():
+    from repopilot.context.guidance import Investigation
+    from repopilot.context.notes import Notebook
+
+    n = Notebook(refined=True, guided=True)
+    v = Investigation(True)
+    for a, z in [(1, 100), (51, 150), (101, 200), (1, 100)]:
+        args = {"path": "a.py", "start_line": a, "next_action": "REPEAT THIS"}
+        e = n.add("EXPLORE", "read_file_lines", "r", args, "ok")
+        v.record(e, True, dict(path="a.py", start_line=a, end_line=z, snapshot="s"), args)
+
+    def render(compact=False):
+        return v.summary(
+            n,
+            "r",
+            "",
+            None,
+            tools={"run_example"},
+            candidate=False,
+            reserved=False,
+            compact=compact,
+        )
+
+    full = render()
+    assert "200 of 400" in full.body and "100 repeated" in full.body
+    assert full.metadata()["activity"]["read_lines"] == 400
+    assert "REPEAT THIS" not in full.body and full.action == "reproduce"
+    assert len(full.body) <= 1720 and len(render(True).body) <= 520
+    assert v.decision("c", "r", False, {"edit_file"}, False)[1] == "edit"
+    assert v.decision("c", "r", True, {"check_example"}, True)[1] == "reserved"
+    assert v.decision("c", "r", True, set(), False)[1] == "inspect"
+    v.last_check = ("r", "c", True)
+    assert v.decision("new", "r", True, {"check_example"}, False)[1] == "check"

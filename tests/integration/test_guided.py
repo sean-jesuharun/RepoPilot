@@ -73,3 +73,37 @@ async def test_guided_distinguishes_live_failures(sample_repo):
     codes = [e.data["reason"] for e in trace.events if e.event_type == "guidance_feedback"]
     assert codes == ["base_clean_exit", "base_mismatch", "unavailable", "denied"]
     assert not trace.resolved and not loop.example
+
+
+async def test_refined_batch_and_history_cut(sample_repo):
+    from tests.integration.test_v2 import EXAMPLE
+
+    path = "src/calculator/math_ops.py"
+    model = ScriptedLLM(
+        [
+            [
+                (
+                    "read_file_lines",
+                    {"path": path, "issue_hypothesis": "divisor zero needs a custom exception"},
+                ),
+                (
+                    "read_file_lines",
+                    {"path": path, "hypothesis": "local finding", "next_action": "STALE"},
+                ),
+            ],
+            [EXAMPLE],
+            edit(ORIGINAL, FIX),
+            [("check_example", {})],
+            COMPLETE,
+        ]
+    )
+    cfg = HarnessConfig(harness_revision="v2", investigation_mode="guided", guidance_version=2)
+    loop = AgentLoop(cfg, sample_repo, ISSUE, llm=model)
+    trace = await loop.run()
+    assert trace.resolved, trace.stop_reason
+    summaries = [messages[1].content for messages, _ in model.requests]
+    assert "local finding" in summaries[1] and "STALE" not in summaries[1]
+    assert "divisor zero" in summaries[2] and "confirmed" in summaries[2]
+    assert "Try check_example" in summaries[3]
+    assert "signal_patch_complete" in summaries[4]
+    assert not any(e.event_type == "guidance_unavailable" for e in trace.events)
