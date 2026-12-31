@@ -18,6 +18,9 @@ class Observation:
     start: int = 0
     end: int = 0
     search: str = ""
+    snapshot: str = ""
+    partial: int = 0
+    unknown: bool = False
 
 
 HINTS = {
@@ -78,7 +81,7 @@ def _coverage(records):
     for item in records:
         if not item.start:
             continue
-        previous = seen.setdefault(item.path, set())
+        previous = seen.setdefault(item.snapshot or item.path, set())
         lines = set(range(item.start, item.end + 1))
         repeated += len(previous & lines)
         total += len(lines)
@@ -87,7 +90,8 @@ def _coverage(records):
 
 
 class Investigation:
-    def __init__(self):
+    def __init__(self, refined=False):
+        self.refined = refined
         self.recent = deque(maxlen=12)
 
     def record(self, item, success, metadata, args):
@@ -112,9 +116,42 @@ class Investigation:
                 if k not in {"hypothesis", "question", "rejected", "next_action"}
             }
             search = digest(json.dumps([item.kind, query], sort_keys=True))
+        snapshot = ""
+        partial = 0
+        unknown = False
+        if self.refined:
+            search = metadata.get("query_id", "") if success else ""
+            if success and item.kind == "read_file_lines" and not metadata.get("empty"):
+                from repopilot.tools.filesystem import MAX_READ_LINES
+
+                version = metadata.get("snapshot")
+                if (
+                    start
+                    and type(start) is int
+                    and type(end) is int
+                    and end - start < MAX_READ_LINES
+                    and isinstance(version, str)
+                    and version
+                ):
+                    snapshot = digest(item.plan + ":" + version)
+                    partial = metadata.get("partial", 0)
+                else:
+                    start = end = 0
+                    unknown = True
         self.recent.append(
             Observation(
-                item.kind, success, item.revision, item.case, item.key, path, start, end, search
+                item.kind,
+                success,
+                item.revision,
+                item.case,
+                item.key,
+                path,
+                start,
+                end,
+                search,
+                snapshot,
+                partial,
+                unknown,
             )
         )
 
@@ -129,11 +166,20 @@ class Investigation:
         )
 
     def activity(self, revision):
-        records = [e for e in self.recent if e.revision == revision]
+        records = [e for e in self.recent if self.refined or e.revision == revision]
         counts = Counter(e.tool for e in records)
-        searches = [e.search for e in records if e.search]
+        searches = [(e.revision, e.search) for e in records if e.search]
         duplicate, total = _coverage(records)
         return {
+            **(
+                dict(
+                    window=len(records),
+                    unknown=sum(e.unknown for e in records),
+                    partial=sum(e.partial for e in records),
+                )
+                if self.refined
+                else {}
+            ),
             "recent_tools": dict(counts),
             "failures": sum(not e.success for e in records),
             "read_lines": total,

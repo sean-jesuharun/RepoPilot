@@ -13,6 +13,7 @@ do instead.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shlex
 from typing import Protocol
@@ -220,6 +221,7 @@ class FilesystemTools:
         self.sandbox = sandbox
         self.container_id = container_id
         self.workspace_dir = sandbox.config.workspace_dir
+        self.measure_reads = False
 
     def _rel(self, path: str) -> str | None:
         """Workspace-relative path, or None if it points outside the workspace."""
@@ -268,7 +270,11 @@ class FilesystemTools:
         end = end_line if end_line is not None else start + DEFAULT_READ_SPAN
         if total == 0:
             return ToolResult(
-                call_id=call_id, tool_name=name, success=True, output=f"{rel}: (empty file)"
+                call_id=call_id,
+                tool_name=name,
+                success=True,
+                output=f"{rel}: (empty file)",
+                metadata={"empty": True} if self.measure_reads else {},
             )
         if start > total:
             return self._fail(
@@ -278,6 +284,13 @@ class FilesystemTools:
             return self._fail(name, call_id, f"end_line {end} is before start_line {start}.")
         end = min(end, total, start + MAX_READ_LINES - 1)
 
+        metrics = {}
+        if self.measure_reads:
+            identity = hashlib.sha256((rel + "\0" + content).encode()).hexdigest()
+            metrics = dict(
+                snapshot=identity,
+                partial=sum(len(line) > MAX_LINE_CHARS for line in lines[start - 1 : end]),
+            )
         body = number_lines(lines[start - 1 : end], start)
         footer = f"[{rel}: lines {start}-{end} of {total}"
         footer += f"; continue with start_line={end + 1}]" if end < total else "]"
@@ -286,7 +299,13 @@ class FilesystemTools:
             tool_name=name,
             success=True,
             output=f"{body}\n{footer}",
-            metadata={"path": rel, "start_line": start, "end_line": end, "total_lines": total},
+            metadata={
+                "path": rel,
+                "start_line": start,
+                "end_line": end,
+                "total_lines": total,
+                **metrics,
+            },
         )
 
     # --- grep_search ---
@@ -305,13 +324,16 @@ class FilesystemTools:
             if rc == 2 and flavor == "-P" and "-P" in grep_err and "support" in grep_err:
                 continue  # This grep was built without PCRE; retry with -E.
             break
+        metrics = {}
+        if self.measure_reads:
+            metrics["query_id"] = hashlib.sha256(f"{name} {flavor} {args}".encode()).hexdigest()
         if rc == 1 or (rc == 0 and not out.strip()):
             return ToolResult(
                 call_id=call_id,
                 tool_name=name,
                 success=True,
                 output="No matches found.",
-                metadata={"matches": 0},
+                metadata={"matches": 0, **metrics},
             )
         if rc not in (0, _SIGPIPE_EXIT):
             return self._fail(name, call_id, f"grep failed: {grep_err or f'exit {rc}'}")
@@ -321,7 +343,7 @@ class FilesystemTools:
             tool_name=name,
             success=True,
             output=text,
-            metadata={"matches": total},
+            metadata={"matches": total, **metrics},
         )
 
     async def grep_search(

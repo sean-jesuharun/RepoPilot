@@ -263,7 +263,7 @@ class AgentLoop:
         self.guidance_feedback = None
         from repopilot.context.guidance import Investigation, View
 
-        self.investigation = Investigation() if config.guided else None
+        self.investigation = Investigation(config.refined) if config.guided else None
         self.guidance_view = View()
         from repopilot.orchestrator.progress import Progress
 
@@ -455,6 +455,7 @@ class AgentLoop:
             gate_tools_by_state=self.features.enable_reproduction_gate,
             enforce_governance=self.features.enable_governance_locks,
         )
+        self.router.fs.measure_reads = self.config.refined
         self.hooks = PostEditHookRunner(
             self.sandbox,
             cid,
@@ -1155,7 +1156,15 @@ class AgentLoop:
                         success=result.success,
                         metadata={
                             k: result.metadata[k]
-                            for k in ("path", "start_line", "end_line")
+                            for k in (
+                                "path",
+                                "start_line",
+                                "end_line",
+                                "snapshot",
+                                "partial",
+                                "empty",
+                                "query_id",
+                            )
                             if k in result.metadata
                         },
                     )

@@ -371,3 +371,17 @@ class TestFilesystemIntegration:
         assert ok.success, ok.error
         created = await tools.create_file(".repopilot_tmp/repro.py", "print('repro')\n")
         assert created.success, created.error
+
+
+@pytest.mark.integration
+@requires_docker
+async def test_guidance_snapshot(sandbox, real_container):
+    tools = FilesystemTools(sandbox, real_container)
+    tools.measure_reads = True
+    result = await tools.read_file_lines("src/calculator/math_ops.py", 1, 999)
+    assert result.metadata["snapshot"]
+    assert result.metadata["end_line"] == len(result.output.splitlines()) - 1
+    a = await tools.grep_search("divide")
+    b = await tools.grep_search("divide", path="./")
+    c = await tools.grep_search("DIVIDE")
+    assert a.metadata["query_id"] == b.metadata["query_id"] != c.metadata["query_id"]

@@ -149,7 +149,7 @@ class HarnessConfig(BaseModel):
     def command_pinned(self, name: str) -> bool:
         return name in self._command_pins
 
-    guidance_version: Literal[1,2] = 1
+    guidance_version: Literal[1, 2] = 1
     investigation_mode: Literal["classic", "guided"] = "classic"
     harness_revision: Literal["legacy", "v2"] = "legacy"
     verification: SimpleVerification | ContextualVerification = Field(
@@ -174,7 +174,7 @@ class HarnessConfig(BaseModel):
     def serialize_config(self, handler):
         data = handler(self)
         if not self.refined:
-            data.pop("guidance_version",None)
+            data.pop("guidance_version", None)
         if not self.guided:
             data.pop("investigation_mode", None)
         if not self.v2:
