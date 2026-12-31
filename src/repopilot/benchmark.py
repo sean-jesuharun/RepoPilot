@@ -1042,7 +1042,7 @@ def apply_harness_report(results: BenchmarkResults, report: dict[str, Any]) -> B
 
     V2 requires explicit scorer evidence. Legacy imports preserve historical scoring.
     """
-    if results.harness_revision in ("v2", "v3"):
+    if results.harness_revision in ("v2", "v3","v3.1"):
         return _score_v2(results, report)
     resolved_ids = set(report.get("resolved_ids", []))
     tasks = []
@@ -1080,9 +1080,9 @@ def render_comparison(all_results: list[BenchmarkResults]) -> str:
     rows = []
     for r in all_results:
         resolved = f"{r.resolved} ({r.resolve_rate:.0%})" if r.evaluated else "not evaluated"
-        if r.harness_revision in ("v2", "v3") and not r.evaluated and r.graded_count:
+        if r.harness_revision in ("v2", "v3","v3.1") and not r.evaluated and r.graded_count:
             resolved = f"{r.resolved}/{r.graded_count} graded (partial)"
-        label = f" ({r.harness_revision})" if r.harness_revision in ("v2", "v3") else ""
+        label = f" ({r.harness_revision})" if r.harness_revision in ("v2", "v3","v3.1") else ""
         rows.append(
             f"| {r.profile}{label} | "
             f"{r.total_tasks} | {resolved} | "

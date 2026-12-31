@@ -171,7 +171,7 @@ def manifest(config, profile):
     verification = {}
     if config.guided:
         verification.update(
-            investigation_mode="guided", guidance_version=1, example_schema_version=1, engine="v2"
+            investigation_mode="guided", guidance_version=config.guidance_version, example_schema_version=1, engine="v2"
         )
     if config.v2:
         verification["verification_mode"] = config.verification.mode

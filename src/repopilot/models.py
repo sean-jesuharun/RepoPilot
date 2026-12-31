@@ -149,6 +149,7 @@ class HarnessConfig(BaseModel):
     def command_pinned(self, name: str) -> bool:
         return name in self._command_pins
 
+    guidance_version: Literal[1,2] = 1
     investigation_mode: Literal["classic", "guided"] = "classic"
     harness_revision: Literal["legacy", "v2"] = "legacy"
     verification: SimpleVerification | ContextualVerification = Field(
@@ -172,6 +173,8 @@ class HarnessConfig(BaseModel):
     @model_serializer(mode="wrap")
     def serialize_config(self, handler):
         data = handler(self)
+        if not self.refined:
+            data.pop("guidance_version",None)
         if not self.guided:
             data.pop("investigation_mode", None)
         if not self.v2:
@@ -187,10 +190,18 @@ class HarnessConfig(BaseModel):
         return self.investigation_mode == "guided"
 
     @property
+    def refined(self) -> bool:
+        return self.guidance_version == 2
+
+    @property
     def release(self) -> str:
+        if self.refined:
+            return "v3.1"
         return "v3" if self.guided else self.harness_revision
 
     def validate_revision(self, profile: str) -> None:
+        if self.refined and not self.guided:
+            raise ValueError("guidance_version 2 requires guided investigation")
         if self.guided and (not self.v2 or profile != "full" or self.verification.mode != "simple"):
             raise ValueError(
                 "Guided investigation requires v2, explicit full profile and simple verification"
