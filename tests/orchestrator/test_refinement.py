@@ -104,3 +104,57 @@ def test_plain_view_limits_and_decisions():
     assert v.decision("c", "r", True, set(), False)[1] == "inspect"
     v.last_check = ("r", "c", True)
     assert v.decision("new", "r", True, {"check_example"}, False)[1] == "check"
+
+
+def test_refined_request_survives_trimming_and_redaction():
+    from types import SimpleNamespace
+
+    from repopilot.context.guidance import Feedback
+    from repopilot.models import Message, MessageRole, ToolCall
+    from repopilot.orchestrator.agent_loop import AgentLoop
+
+    loop = AgentLoop(refined(), None, "issue", llm=object())
+    loop.plan = SimpleNamespace(fingerprint="plan")
+    loop.tracer.secrets = ("test-sentinel",)
+    loop.available_tools = lambda: [SimpleNamespace(name="run_example")]
+    loop.history = [Message(role=MessageRole.TOOL, tool_call_id="a", content="x" * 99000)]
+    loop._observe(
+        ToolCall(
+            tool_name="read_file_lines",
+            arguments={"path": "test-sentinel", "issue_hypothesis": "test-sentinel"},
+        ),
+        loop.fsm.current_state,
+    )
+    loop.notes.finish_turn(1, loop.revision, "")
+    loop.guidance_feedback = Feedback("invalid_example", "run_example", loop.revision, "", "a")
+    system = Message(role=MessageRole.SYSTEM, content="test")
+    messages, _, _ = loop.progress.admit(
+        loop, [system, loop._opening(loop.history), *loop.history], []
+    )
+    assert len(messages) == 2 and loop.guidance_view.level == "compact"
+    assert (
+        "test-sentinel" not in messages[1].content and "omit expected_error" in messages[1].content
+    )
+    assert loop.guidance_view.metadata()["action"] == "recover"
+
+
+def test_refined_vercel_tool_contract():
+    from types import SimpleNamespace
+
+    from repopilot.llm.client import LLMClient
+    from repopilot.models import AgentState
+    from repopilot.orchestrator.agent_loop import AgentLoop
+
+    loop = AgentLoop(refined(), None, "issue", llm=object())
+    loop.router = SimpleNamespace(get_available_tools=lambda: [])
+    loop.fsm.transition(AgentState.EXPLORE)
+    from repopilot.models import ModelConfig
+
+    client = LLMClient(ModelConfig(provider="vercel", api_key="test"), http_client=object())
+    tools = client.format_tools_for_model(loop.available_tools())
+    schema = next(
+        x["function"]["parameters"] for x in tools if x["function"]["name"] == "run_example"
+    )
+    assert "issue_hypothesis" in schema["properties"]
+    assert "next_action" not in schema["properties"]
+    assert schema["required"] == ["script"]
