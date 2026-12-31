@@ -1,0 +1,22 @@
+# Use AI_GATEWAY_API_KEY in the environment or local .env.
+# Token limits control the harness, not the provider's dollar balance.
+harness_revision: v2
+investigation_mode: guided
+guidance_version: 2
+verification:
+  mode: simple
+model:
+  provider: vercel
+  model_name: minimax/minimax-m2.5
+  base_url: https://ai-gateway.vercel.sh/v1
+  temperature: 0.0
+  max_completion_tokens: 8192
+  min_request_interval_seconds: 13
+budget:
+  max_steps: 16
+  max_total_tokens: 250000
+  max_step_tokens: 40000
+  max_elapsed_seconds: 1800
+sandbox:
+  network_mode: none
+  timeout_seconds: 300

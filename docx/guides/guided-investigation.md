@@ -25,3 +25,13 @@ For a wrong result the model can omit `expected_error` if the script ends in a t
 Look at `admission.guidance` in trace event data for the selected detail level, digest, included evidence and recent activity. `guidance_feedback` gives the failure category. `guidance_unavailable` records a rendering fallback. Under budget pressure the harness can shorten or omit optional context. Compare official grading with the internal verdict and check for a missing patch before interpreting either.
 
 For a matched control change only `investigation_mode: guided` to `investigation_mode: classic` in a copy of the same preset. Omitting the field also selects classic. Do not use an older preset with a different budget as a paired control. Roll back by starting a new classic attempt. Keep interrupted and failed attempts intact.
+
+## V3.1 refinement pilot
+
+Use the [refined MiniMax preset](../../configs/v3/refined-minimax-m2.5.yaml) with the explicit full profile. For Codex CLI, copy the V3 preset and add the same top-level field `guidance_version: 2`. Its value selects the guidance format. The engine stays v2 and simple verification remains in force. To roll back to original guided V3 remove that field and start a fresh attempt. Use the same budgets for both arms. Results use separate `v3.1/<run-id>/full` paths.
+
+The summary presents the current objective, one option, a provisional issue explanation if supplied, recent activity and evidence references. The optional `issue_hypothesis` field updates the explanation once per turn. An empty string withdraws it. Multiple conflicting updates leave it unchanged. Local interpretations remain attached to their observations. A proposed action from a previous read is never replayed as a pending instruction.
+
+Line counts cover the most recent 12 recorded investigation operations, including failed operations in the window. Only successful numbered reads with trusted file and range metadata contribute rows. Numbered lines with shortened contents still count once. Coverage groups use the normalized path, file snapshot and execution plan. An unrelated edit does not reset unchanged files. Unknown reads are excluded, and skipped calls, retrievals and signals are outside the window. An overlap is a measurement, never a reason to stop. Searches count equivalent executed requests within the same revision.
+
+The admission event records the selected level, digest, action category, omitted fields and activity. A compact view may omit activity from the prompt even when measured. Old traces without file identities cannot establish version-aware overlap. See the [refinement plan](../architecture/v3-investigation-refinement-plan.md).
