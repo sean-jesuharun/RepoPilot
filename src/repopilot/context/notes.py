@@ -62,8 +62,39 @@ INTERPRETATION = [
 ]
 
 
+REFINED_FIELDS = [
+    ToolParameter(
+        name="issue_hypothesis",
+        type="string",
+        required=False,
+        description="Optional explanation of the whole reported symptom. "
+        "Update only when your theory changes. Empty withdraws it. Max 320 characters.",
+    ),
+    ToolParameter(
+        name="hypothesis",
+        type="string",
+        required=False,
+        description="Local interpretation only, up to 180 characters.",
+    ),
+    *[p for p in INTERPRETATION if p.name in ("rejected", "question")],
+]
+
+
+@dataclass(frozen=True)
+class Explanation:
+    text: str
+    turn: int
+    revision: str
+    case: str
+
+
 class Notebook:
-    def __init__(self, limit=160, max_bytes=8_000_000, *, guided=False):
+    def __init__(self, limit=160, max_bytes=8_000_000, *, guided=False, refined=False):
+        self.refined = refined
+        self.primary = None
+        self.previous = None
+        self.conflict = False
+        self.pending = set()
         self.guided = guided
         if limit < 1 or max_bytes < 1:
             raise ValueError("Invalid evidence limits")
@@ -74,6 +105,20 @@ class Notebook:
         self.evictions = 0
         self.misses = 0
         self.notes = {}
+
+    def propose(self, value):
+        # Only executed annotation-capable calls contribute to a turn.
+        if isinstance(value, str) and len(value) <= 320:
+            self.pending.add(" ".join(safe(value).split()))
+
+    def finish_turn(self, turn, revision, case):
+        self.conflict = len(self.pending) > 1
+        if len(self.pending) == 1:
+            text = self.pending.pop()
+            if text != (self.primary.text if self.primary else ""):
+                self.previous = self.primary
+                self.primary = Explanation(text, turn, revision, case) if text else None
+        self.pending.clear()
 
     def _drop(self):
         old = self.entries.popleft()
@@ -114,6 +159,8 @@ class Notebook:
         if self.guided:
             # Supersede only the field supplied, including an intentional empty value.
             for name in fields:
+                if self.refined and name == "hypothesis":
+                    continue
                 for other, note in self.notes.items():
                     if other != key and note.revision == revision and getattr(note, name):
                         self.notes[other] = note.model_copy(update={name: ""})

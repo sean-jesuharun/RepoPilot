@@ -44,3 +44,28 @@ def test_frequency_oracle():
         assert actual["previously_returned"] == sum(n - 1 for n in freq.values())
     v.record(b.entries[-1], True, {}, {})
     assert v.activity("")["unknown"] == 1
+
+
+def test_primary_survives_local_findings_and_conflicting_batch():
+    from repopilot.context.notes import Notebook
+
+    n = Notebook(guided=True, refined=True, limit=2)
+    n.propose("settings explain symptom")
+    n.propose("settings explain symptom")
+    n.finish_turn(1, "base", "")
+    first = n.primary
+    for i in range(8):
+        n.add("PATCH", "read_file_lines", "new", {"hypothesis": str(i)}, str(i))
+    assert {x.hypothesis for x in n.notes.values()} == {"6", "7"}
+    for x in ["A", "B", None, 42, "z" * 321]:
+        n.propose(x)
+    n.finish_turn(2, "new", "c")
+    assert n.conflict and n.primary == first
+    n.finish_turn(3, "new", "c")
+    assert n.primary == first and not n.conflict
+    n.propose("revised")
+    n.finish_turn(4, "new", "c")
+    assert n.primary.text == "revised" and n.previous == first
+    n.propose("")
+    n.finish_turn(5, "new", "c")
+    assert n.primary is None

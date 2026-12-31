@@ -259,7 +259,7 @@ class AgentLoop:
         self.feedback = ""
         from repopilot.context.notes import Notebook
 
-        self.notes = Notebook(guided=config.guided)
+        self.notes = Notebook(guided=config.guided, refined=config.refined)
         self.guidance_feedback = None
         from repopilot.context.guidance import Investigation, View
 
@@ -614,14 +614,16 @@ class AgentLoop:
         """Router tools plus the signal tools for the current state."""
         assert self.router is not None
         if self.config.v2:
-            from repopilot.context.notes import INTERPRETATION, RETRIEVE
+            from repopilot.context.notes import INTERPRETATION, REFINED_FIELDS, RETRIEVE
+
+            fields = REFINED_FIELDS if self.config.refined else INTERPRETATION
             from repopilot.orchestrator.progress import RESUME, RETURN
             from repopilot.verification.common.examples import CHECK, EXAMPLE, guided_schema
 
             if self.fsm.current_state not in (S.EXPLORE, S.REPRODUCE, S.PATCH):
                 return []
             tools = [
-                t.model_copy(update={"parameters": [*t.parameters, *INTERPRETATION]})
+                t.model_copy(update={"parameters": [*t.parameters, *fields]})
                 if t.name == "read_file_lines"
                 else t
                 for t in self.router.get_available_tools()
@@ -662,9 +664,7 @@ class AgentLoop:
             definition = guided_schema(EXAMPLE) if self.config.guided else EXAMPLE
             return [
                 *tools,
-                definition.model_copy(
-                    update={"parameters": [*definition.parameters, *INTERPRETATION]}
-                ),
+                definition.model_copy(update={"parameters": [*definition.parameters, *fields]}),
             ]
         return self.router.get_available_tools() + self._available_signals()
 
@@ -825,7 +825,10 @@ class AgentLoop:
         state = self.fsm.current_state
         revision = self.revision
         self.observations = []
+        origin_case = self.example.key if self.example else ""
         await self._dispatch_step()
+        if self.config.refined:
+            self.notes.finish_turn(self.budget.steps_used, revision, origin_case)
         if self.fsm.is_terminal():
             return
         if state is S.EXPLORE and self.fsm.resume_state:
@@ -868,6 +871,8 @@ class AgentLoop:
     def _observe(
         self, call, owner, *, revision=None, correlation_id="", case="", success=True, metadata=None
     ):
+        if self.config.refined and call.tool_name in ("read_file_lines", "run_example"):
+            self.notes.propose(self.tracer.redact(call.arguments.get("issue_hypothesis")))
         item = self.notes.add(
             owner.value,
             call.tool_name,
