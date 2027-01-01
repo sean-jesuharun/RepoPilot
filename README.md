@@ -2,7 +2,9 @@
 
 RepoPilot takes a Python repository and an issue description, investigates the problem in Docker, and produces a proposed patch with a record of how it was checked. You review the diff before applying it.
 
-**v2.6** uses the full workflow and offers two verification modes. Pass a [v2 configuration](configs/v2) explicitly. Omitting the config selects the legacy harness.
+**V2.6 is the stable release on `main`.** Use the full profile with simple verification for the standard workflow. Contextual verification is optional. Pass a [V2 configuration](configs/v2) explicitly. Omitting the config selects the legacy harness.
+
+The release tag is `repopilot-v2.6`. [V3.1](https://github.com/sean-jesuharun/RepoPilot/tree/codex/repopilot-v3) remains experimental and lives on a separate branch.
 
 [Codex setup](docx/guides/codex-cli.md) · [Benchmarks and results](docx/guides/benchmarks.md) · [Documentation index](docx/README.md)
 
