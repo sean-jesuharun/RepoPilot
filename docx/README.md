@@ -25,5 +25,6 @@ Read the [V3 guided pilot results](experiments/v3-guided-pilot.md) for the five 
 | v2.3 | What changed with contextual review? | [Nine-issue comparison](experiments/v2.3-nine-issues.md) |
 | v2.4 | Did additional evidence resolve uncertain outcomes? | [Six follow-ups](experiments/v2.4-contextual-follow-ups.md) |
 | v2.5 | How did simplified verification perform? | [Validation](experiments/v2.5-simple-verification.md) · [Fresh cases](experiments/v2.5-fresh-issues.md) |
+| v2.6 | How did MiniMax compare with historical Astra? | [18-task campaign](experiments/v2.6-minimax.md) |
 
 Obsolete specifications, implementation drafts and superseded audits are available in Git at `83834da`. For example, `git show 83834da:VERIFICATION_FINDINGS.md` retrieves the original findings referenced by older code comments.
