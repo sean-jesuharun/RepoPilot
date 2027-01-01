@@ -13,6 +13,7 @@ Start with the [v2.6 quickstart](../README.md). The guides describe the current 
 
 ## Experiments
 
+- [V3.1 Astra comparison against classic V2](experiments/v3.1-astra.md)
 - [V3.1 refinement results](experiments/v3-refinement-pilot.md) and [refinement plan](architecture/v3-investigation-refinement-plan.md)
 
 Read the [V3 guided pilot results](experiments/v3-guided-pilot.md) for the five matched live comparisons.
